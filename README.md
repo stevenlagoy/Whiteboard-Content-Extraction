@@ -147,8 +147,52 @@ python scripts/evaluate.py --write-sample data/processed/eval_sample --method or
 python scripts/benchmark.py
 ```
 
-`scripts/evaluate.py` scores every recognition backend on one labeled test set and prints a comparison table; see [`docs/EVALUATION.md`](docs/EVALUATION.md) for the test-set format and options.
+## TextBoxes Dependencies
 
-## Status
+Text detection uses the AccessMath TextBoxes implementation:
+https://github.com/bhargavaurala/accessmath-textboxes
 
-Core pipeline stages (video sampling, segmentation, recognition backends, reconstruction, export, and the Flask shell) are scaffolded but not yet implemented. See `docs/project-proposal.md` for current requirements and the task list leading up to the midterm review.
+Pretrained ICDAR 2013 weights:
+TextBoxes_icdar13.caffemodel
+
+VGGNet initialization weights:
+VGG_ILSVRC_16_layers_fc_reduced.caffemodel
+
+The runtime detector uses OpenCV's Caffe DNN compatibility and does not require a Caffe build or a Linux-specific environment:
+
+```bash
+pip install opencv-contrib-python-headless
+python scripts/download_textboxes_assets.py
+python scripts/detect_textboxes.py --help
+```
+
+Inference assets are stored under `data/models/textboxes/` and are ignored by Git. VGG weights are only needed for retraining; add `--include-vgg` to download them.
+
+Download and verify the pinned ICDAR 2013 mirror with:
+
+```bash
+python scripts/download_icdar2013.py
+```
+
+### Running TextBoxes through the video pipeline
+
+Native Caffe TextBoxes is not available from a normal Windows `pip` environment.
+Use WSL2/Linux with a working Caffe Python build:
+
+```bash
+git clone https://github.com/bhargavaurala/accessmath-textboxes.git
+bash scripts/textboxes/setup_textboxes.sh
+python -m pip install -r requirements.txt
+python -m whiteboard_extraction.video.pipeline data/raw/test_footage/calculus_clip_1.mp4 \
+  --detector textboxes
+```
+
+The `accessmath-textboxes/` checkout must contain:
+
+```text
+accessmath-textboxes/examples/TextBoxes/deploy.prototxt
+accessmath-textboxes/examples/TextBoxes/TextBoxes_icdar13.caffemodel
+```
+
+OpenCV 5.x cannot load the legacy Caffe model; the project pins OpenCV 4.10-4.11,
+but the native Caffe route is required for a reliable Windows/WSL evaluation.

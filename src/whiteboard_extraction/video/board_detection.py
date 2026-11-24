@@ -1,7 +1,61 @@
 """Detect and crop whiteboard/blackboard regions."""
-
 import cv2
 import numpy as np
+from pathlib import Path
+
+def detect_textboxes(
+        frame: np.ndarray,
+        net,
+        threshold: float=0.5
+) -> list[tuple[int, int, int, int]]:
+    """
+    Detect text regions in a frame using the TextBoxes model.
+
+    Args:
+        frame: Input frame in OpenCV BGR format.
+        net: Previously initialized Caffe network.
+        threshold: Minimum detection confidence threshold to retain.
+    Returns:
+        List of bounding boxes in (x, y, width, height) format.
+    """
+    if frame is None or frame.size == 0:
+        raise ValueError("Frame is empty.")
+
+    if hasattr(net, "detect"):
+        detections, confidences = net.detect(frame)
+        boxes = []
+        for box, confidence in zip(detections, confidences):
+            if float(confidence) < threshold:
+                continue
+            x, y, width, height = map(int, box)
+            if width > 0 and height > 0:
+                boxes.append((x, y, width, height))
+        return boxes
+
+    height, width = frame.shape[:2]
+    resized = cv2.resize(frame, (700, 700))
+    blob = resized.astype(np.float32)
+    blob -= np.array([104, 117, 123], dtype=np.float32)
+    blob = blob.transpose((2, 0, 1))
+    blob = np.expand_dims(blob, axis=0)
+    net.blobs["data"].reshape(*blob.shape)
+    net.blobs["data"].data[...] = blob
+
+    boxes = []
+    for detection in net.forward()["detection_out"][0, 0]:
+        confidence = float(detection[2])
+        if confidence < threshold:
+            continue
+        xmin, ymin, xmax, ymax = detection[3:7]
+        x1 = max(0, int(xmin * width))
+        y1 = max(0, int(ymin * height))
+        x2 = min(width, int(xmax * width))
+        y2 = min(height, int(ymax * height))
+        if x2 > x1 and y2 > y1:
+            boxes.append((x1, y1, x2 - x1, y2 - y1))
+
+    return boxes
+
 
 def detect_board_region(frame: np.ndarray) -> tuple[int, int, int, int]:
     """Return the (x, y, width, height) bounding box of the board."""
@@ -89,3 +143,31 @@ def crop_to_board(
         raise ValueError("Board bounding box is outside the frame.")
 
     return frame[y1:y2, x1:x2].copy()
+
+def load_textboxes():
+    import importlib.util
+
+    PROJECT_ROOT = Path(__file__).resolve().parents[3]
+    caffe = importlib.util.find_spec("caffe")
+    if caffe is None:
+        raise RuntimeError(
+            "TextBoxes requires the native Caffe Python bindings. "
+            "Run this option in a Caffe-enabled Linux/WSL environment."
+        )
+
+    import caffe as caffe_module
+    # accessmath-textboxes/models/VGGNet/text/longer_conv_300x300/deploy.prototxt
+    textboxes_root = PROJECT_ROOT / "accessmath-textboxes"
+    prototxt = textboxes_root / "models" / "VGGNet" / "text" / "longer_conv_300x300" / "deploy.prototxt"
+    weights = textboxes_root / "examples" / "TextBoxes" / "VGG_text_longer_conv_300x300_iter_100.caffemodel"
+    if not prototxt.is_file():
+        raise FileNotFoundError(f"TextBoxes prototxt not found: {prototxt}")
+    if not weights.is_file():
+        raise FileNotFoundError(f"TextBoxes weights not found: {weights}")
+
+    caffe_module.set_mode_cpu()
+    return caffe_module.Net(
+        str(prototxt),
+        str(weights),
+        caffe_module.TEST,
+    )

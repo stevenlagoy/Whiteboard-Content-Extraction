@@ -2,6 +2,9 @@
 __pycache__/
 *.py[codz]
 *$py.class
+# Raw datasets
+.gitignore
+/*.sh
 
 # C extensions
 *.so
