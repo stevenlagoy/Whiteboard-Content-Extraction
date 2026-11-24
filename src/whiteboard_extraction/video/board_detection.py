@@ -156,10 +156,10 @@ def load_textboxes():
         )
 
     import caffe as caffe_module
-
+    # accessmath-textboxes/models/VGGNet/text/longer_conv_300x300/deploy.prototxt
     textboxes_root = PROJECT_ROOT / "accessmath-textboxes"
-    prototxt = textboxes_root / "examples" / "TextBoxes" / "deploy.prototxt"
-    weights = textboxes_root / "examples" / "TextBoxes" / "TextBoxes_icdar13.caffemodel"
+    prototxt = textboxes_root / "models" / "VGGNet" / "text" / "longer_conv_300x300" / "deploy.prototxt"
+    weights = textboxes_root / "examples" / "TextBoxes" / "VGG_text_longer_conv_300x300_iter_100.caffemodel"
     if not prototxt.is_file():
         raise FileNotFoundError(f"TextBoxes prototxt not found: {prototxt}")
     if not weights.is_file():
