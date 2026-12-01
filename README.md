@@ -91,6 +91,8 @@ Then run training from the repository root. The CRNN defaults to CUDA and exits 
 python -m whiteboard_extraction.recognition.crnn_ocr
 ```
 
+The current default corpus is `Challenge2_Test_Task3_Images`, an ICDAR scene-text set (1,095 word crops), not whiteboard handwriting. Its deterministic 70/15/15 split is useful for iteration, but it is not an independent ICDAR benchmark evaluation or a representative measure of whiteboard accuracy. Use source-disjoint, labeled whiteboard examples for model selection and final evaluation. Training CLA/WLA and clean training loss are measured without augmentation so they can be compared with validation metrics; the augmented training loss is also shown separately. Training stops early when validation loss plateaus and reports the held-out split at the end. If you tune based on that score, treat it as validation and reserve a new held-out set.
+
 ## Run the web app
 
 The simplest cross-platform option, once the virtual environment is active:

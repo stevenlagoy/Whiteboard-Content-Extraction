@@ -5,23 +5,27 @@ so preserving it retains sequence length; a fixed width would force every word i
 number of time steps. Text mirroring is not used because it changes the target transcription.
 """
 
-import math
-import os
-import string
+from albumentations.core.composition import TransformsSeqType
 from functools import partial
 from itertools import pairwise
 from pathlib import Path
-
-import matplotlib.pyplot as plt
-import numpy as np
-import torch
 from PIL import Image
+from sklearn.pipeline import Pipeline
 from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, Dataset, random_split
-from torchvision.transforms import RandomAffine
+from torchvision.transforms import RandomAffine, RandomPerspective
+from typing import cast
+import albumentations as A
+import cv2
+import math
+import matplotlib.pyplot as plt
+import numpy as np
+import os
+import string
+import torch
 
-IMAGE_HEIGHT = 32
+IMAGE_HEIGHT = 48
 BATCH_SIZE = 32
 CHARACTER_VOCABULARY = string.ascii_letters + string.digits + string.punctuation + " "
 CTC_BLANK = 0
@@ -104,23 +108,86 @@ def build_dataset(images: list[np.ndarray], labels: list[str]) -> OCRDataset:
     return OCRDataset(images, labels)
 
 
+_OCR_TRANSFORMS = cast(
+    TransformsSeqType,
+    [
+        A.Affine(
+            rotate=(-5, 5),
+            translate_percent=(-0.03, 0.03),
+            scale=(0.90, 1.10),
+            border_mode=cv2.BORDER_CONSTANT,
+            fill=255,
+            p=0.8,
+        ),
+        A.Perspective(
+            scale=(0.05, 0.15),
+            border_mode=cv2.BORDER_CONSTANT,
+            fill=255,
+            p=0.4,
+        ),
+        A.RandomBrightnessContrast(
+            brightness_limit=0.2,
+            contrast_limit=0.2,
+            p=0.5,
+        ),
+        A.GaussianBlur(
+            blur_limit=(3, 5),
+            p=0.5,
+        ),
+        A.ImageCompression(
+            quality_range=(50, 95),
+            p=0.5,
+        ),
+        A.RandomShadow(
+            shadow_roi=(0, 0, 1, 1),
+            num_shadows_limit=(1, 2),
+            shadow_dimension=4,
+            shadow_intensity_range=(0.2, 0.5),
+            p=0.5,
+        ),
+        A.RandomSunFlare(
+            flare_roi=(0.1, 0.1, 0.9, 0.9),
+            src_radius=250,
+            src_color=(255, 255, 255),
+            num_flare_circles_range=(1, 1),
+            method="physics_based",
+            p=0.4,
+        ),
+        # Single-channel normalization matching your (B, 1, H, W) batch
+        A.Normalize(mean=(0.5,), std=(0.5,)),
+        A.ToTensorV2(),
+    ],
+)
+
+OCR_AUGMENTATION = A.Compose(_OCR_TRANSFORMS)
+
+
+def _apply_ocr_augmentation(image: torch.Tensor) -> torch.Tensor:
+    # Convert (1, H, W) tensor -> (H, W, 3) uint8 numpy array for Albumentations
+    is_float = image.is_floating_point()
+    img_np = image.squeeze(0).cpu().numpy()
+    if is_float:
+        img_np = (np.clip(img_np, 0.0, 1.0) * 255).astype(np.uint8)
+    else:
+        img_np = img_np.astype(np.uint8)
+
+    # RandomShadow & RandomSunFlare require 3 channels (H, W, 3)
+    img_rgb = np.repeat(img_np[:, :, None], 3, axis=2)
+
+    augmented: torch.Tensor = OCR_AUGMENTATION(image=img_rgb)["image"]
+
+    # Collapse back to 1 channel (1, H, W) and match original dtype if needed
+    out = augmented[:1, :, :]
+    return out if is_float else out.to(image.dtype)
+
+
 def _collate_ocr_batch(
     samples: list[tuple[torch.Tensor, str]],
     augment: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, list[str]]:
-    affine = RandomAffine(
-        degrees=3,
-        translate=(0.02, 0.02),
-        scale=(0.95, 1.05),
-        fill=1,
-    )
     images, labels = zip(*samples)
     if augment:
-        # Mirroring changes the recognized text, so only label-preserving transforms are used.
-        images = tuple(
-            (affine(image) + torch.randn_like(image) * 0.02).clamp_(0.0, 1.0)
-            for image in images
-        )
+        images = tuple(_apply_ocr_augmentation(image) for image in images)
 
     widths = torch.tensor([image.shape[-1] for image in images], dtype=torch.long)
     padded_width = math.ceil(int(widths.max()) / 4) * 4
@@ -174,6 +241,16 @@ def train_val_test_split(
         pin_memory=pin_memory,
     )
     return train_loader, val_loader, test_loader
+
+
+def _make_clean_evaluation_loader(loader: DataLoader) -> DataLoader:
+    return DataLoader(
+        loader.dataset,
+        batch_size=loader.batch_size or BATCH_SIZE,
+        num_workers=loader.num_workers,
+        pin_memory=loader.pin_memory,
+        collate_fn=partial(_collate_ocr_batch, augment=False),
+    )
 
 
 def _separable_convolution(in_channels: int, out_channels: int) -> nn.Sequential:
@@ -253,7 +330,7 @@ class CRNN(nn.Module):
             )
         )
         self.recurrent_dropout = nn.Dropout(0.2)
-        self.dropout = nn.Dropout(0.3)
+        self.dropout = nn.Dropout(0.4)
         self.classifier = nn.Linear(256, NUM_CLASSES)
 
     @staticmethod
@@ -309,6 +386,101 @@ def _greedy_decode(
                 sequence.append(index)
             previous = index
         decoded.append(sequence)
+    return decoded
+
+
+def _log_add(a: float, b: float) -> float:
+    """Stable log-space addition."""
+    if a == float("-inf"):
+        return b
+    if b == float("-inf"):
+        return a
+    return max(a, b) + math.log1p(math.exp(-abs(a - b)))
+
+
+def _beam_search_decode(
+    log_probabilities: torch.Tensor,
+    input_lengths: torch.Tensor,
+    beam_size: int = 10,
+) -> list[list[int]]:
+    """Decode CTC output using prefix beam search."""
+    frame_predictions = log_probabilities.detach().cpu()
+    decoded = []
+
+    for prediction, length in zip(frame_predictions, input_lengths):
+        # Each prefix stores (probability ending in blank, probability
+        # ending in a non-blank character), in log space.
+        beams = {(): (0.0, float("-inf"))}
+
+        for frame in prediction[:int(length)].tolist():
+            next_beams: dict[tuple[int, ...], tuple[float, float]] = {}
+
+            def update(
+                prefix: tuple[int, ...],
+                blank_score: float = float("-inf"),
+                nonblank_score: float = float("-inf"),
+            ) -> None:
+                old_blank, old_nonblank = next_beams.get(
+                    prefix, (float("-inf"), float("-inf"))
+                )
+                next_beams[prefix] = (
+                    _log_add(old_blank, blank_score),
+                    _log_add(old_nonblank, nonblank_score),
+                )
+
+            for prefix, (pb, pnb) in beams.items():
+                total = _log_add(pb, pnb)
+
+                # Transition to blank: prefix remains unchanged.
+                update(
+                    prefix,
+                    blank_score=total + frame[CTC_BLANK],
+                )
+
+                for character in range(NUM_CLASSES):
+                    if character == CTC_BLANK:
+                        continue
+
+                    character_score = frame[character]
+
+                    if prefix and character == prefix[-1]:
+                        # Repeating a character without an intervening
+                        # blank does not extend the collapsed prefix.
+                        update(
+                            prefix,
+                            nonblank_score=pnb + character_score,
+                        )
+
+                        # A repeated character after a blank does extend it.
+                        extended = prefix + (character,)
+                        update(
+                            extended,
+                            nonblank_score=pb + character_score,
+                        )
+                    else:
+                        # A different character extends the prefix.
+                        extended = prefix + (character,)
+                        update(
+                            extended,
+                            nonblank_score=total + character_score,
+                        )
+
+            # Retain only the highest-scoring prefixes.
+            beams = dict(
+                sorted(
+                    next_beams.items(),
+                    key=lambda item: _log_add(*item[1]),
+                    reverse=True,
+                )[:beam_size]
+            )
+
+        # Select the best remaining prefix.
+        best_prefix = max(
+            beams,
+            key=lambda prefix: _log_add(*beams[prefix]), # type: ignore
+        )
+        decoded.append(list(best_prefix))
+
     return decoded
 
 
@@ -379,7 +551,11 @@ def _run_epoch(
                 nn.utils.clip_grad_norm_(model.parameters(), max_norm=5.0)
                 optimizer.step()
 
-            predictions = _greedy_decode(log_probabilities, input_lengths)
+            predictions = _beam_search_decode(
+                log_probabilities,
+                input_lengths,
+                beam_size=10,
+            )
             for prediction, reference in zip(predictions, encoded_labels):
                 character_correct += max(
                     len(reference) - _edit_distance(prediction, reference),
@@ -433,6 +609,7 @@ def apply_model(
     val: DataLoader,
     epochs: int = 100,
     allow_early_stop: bool = True,
+    early_stop_patience: int = 15,
     device: str | torch.device = "cuda",
     checkpoint_path: Path | str = Path("best_model.pt"),
 ) -> dict[str, list[float]]:
@@ -444,17 +621,19 @@ def apply_model(
     selected_device = _resolve_device(device)
     checkpoint_path = Path(checkpoint_path)
     model.to(selected_device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-4)
+    train_evaluation = _make_clean_evaluation_loader(train)
+    optimizer = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=5e-4)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
         optimizer,
         mode="min",
         factor=0.5,
-        patience=2,
-        min_lr=1e-6,
+        patience=4,
+        min_lr=3e-7,
     )
     loss_function = nn.CTCLoss(blank=CTC_BLANK)
     history = {
         "loss": [],
+        "train_eval_loss": [],
         "val_loss": [],
         "cla": [],
         "val_cla": [],
@@ -475,9 +654,17 @@ def apply_model(
             selected_device,
             optimizer,
         )
+        train_evaluation_metrics = _run_epoch(
+            model,
+            train_evaluation,
+            loss_function,
+            selected_device,
+        )
         validation_metrics = _run_epoch(model, val, loss_function, selected_device)
-        for metric, value in training_metrics.items():
-            history[metric].append(value)
+        history["loss"].append(training_metrics["loss"])
+        history["train_eval_loss"].append(train_evaluation_metrics["loss"])
+        history["cla"].append(train_evaluation_metrics["cla"])
+        history["wla"].append(train_evaluation_metrics["wla"])
         for metric, value in validation_metrics.items():
             history[f"val_{metric}"].append(value)
 
@@ -485,10 +672,11 @@ def apply_model(
         scheduler.step(validation_loss)
         print(
             f"  loss {training_metrics['loss']:.4f} - "
+            f"train_eval_loss {train_evaluation_metrics['loss']:.4f} - "
             f"val_loss {validation_loss:.4f} - "
-            f"cla {training_metrics['cla']:.4f} - "
+            f"cla {train_evaluation_metrics['cla']:.4f} - "
             f"val_cla {validation_metrics['cla']:.4f} - "
-            f"wla {training_metrics['wla']:.4f} - "
+            f"wla {train_evaluation_metrics['wla']:.4f} - "
             f"val_wla {validation_metrics['wla']:.4f}"
         )
 
@@ -506,13 +694,16 @@ def apply_model(
                     "image_height": IMAGE_HEIGHT,
                     "epoch": epoch,
                     "val_loss": validation_loss,
+                    "model_parameters": sum(
+                        parameter.numel() for parameter in model.parameters()
+                    ),
                 },
                 checkpoint_path,
             )
         else:
             epochs_without_improvement += 1
 
-        if allow_early_stop and epochs_without_improvement >= 5:
+        if allow_early_stop and epochs_without_improvement >= early_stop_patience:
             print("Early stopping: validation loss did not improve.")
             break
 
@@ -521,7 +712,12 @@ def apply_model(
 
     epoch_numbers = range(1, len(history["loss"]) + 1)
     figure, (loss_axis, accuracy_axis) = plt.subplots(2, 1, figsize=(8, 8))
-    loss_axis.plot(epoch_numbers, history["loss"], label="Training loss")
+    loss_axis.plot(epoch_numbers, history["loss"], label="Augmented training loss")
+    loss_axis.plot(
+        epoch_numbers,
+        history["train_eval_loss"],
+        label="Clean training loss",
+    )
     loss_axis.plot(epoch_numbers, history["val_loss"], label="Validation loss")
     accuracy_axis.plot(epoch_numbers, history["cla"], label="Training CLA")
     accuracy_axis.plot(epoch_numbers, history["val_cla"], label="Validation CLA")
@@ -543,8 +739,16 @@ def main() -> None:
     device = _resolve_device("cuda")
     images, labels = load_IDCAR()
     dataset = build_dataset(images, labels)
-    train, val, _test = train_val_test_split(dataset)
-    apply_model(build_CNN(), train, val, device=device, epochs=100, allow_early_stop=False)
+    train, val, test = train_val_test_split(dataset)
+    model = build_CNN()
+    apply_model(model, train, val, device=device, epochs=300)
+    test_metrics = _run_epoch(model, test, nn.CTCLoss(blank=CTC_BLANK), device)
+    print(
+        "Held-out split: "
+        f"loss {test_metrics['loss']:.4f} - "
+        f"cla {test_metrics['cla']:.4f} - "
+        f"wla {test_metrics['wla']:.4f}"
+    )
 
 
 if __name__ == "__main__":

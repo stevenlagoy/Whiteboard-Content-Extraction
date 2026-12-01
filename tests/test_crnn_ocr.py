@@ -1,8 +1,13 @@
+from functools import partial
+
 import numpy as np
 import torch
+from torch.utils.data import DataLoader
 
 from whiteboard_extraction.recognition.crnn_ocr import (
     IMAGE_HEIGHT,
+    _collate_ocr_batch,
+    _make_clean_evaluation_loader,
     apply_model,
     build_CNN,
     build_dataset,
@@ -31,6 +36,23 @@ def test_dataset_preserves_text_aspect_ratio_and_composites_transparency():
     assert (wide_label, narrow_label) == ("wide", "narrow")
 
 
+def test_clean_evaluation_loader_disables_training_augmentation():
+    dataset = build_dataset([_rgba_image(32, 32)], ["text"])
+    training_loader = DataLoader(
+        dataset,
+        batch_size=1,
+        collate_fn=partial(_collate_ocr_batch, augment=True),
+    )
+    evaluation_loader = _make_clean_evaluation_loader(training_loader)
+
+    first_images, first_widths, first_labels = next(iter(evaluation_loader))
+    second_images, second_widths, second_labels = next(iter(evaluation_loader))
+
+    assert torch.equal(first_images, second_images)
+    assert torch.equal(first_widths, second_widths)
+    assert first_labels == second_labels == ["text"]
+
+
 def test_apply_model_runs_ctc_training_and_saves_best_checkpoint(
     tmp_path,
     monkeypatch,
@@ -55,11 +77,14 @@ def test_apply_model_runs_ctc_training_and_saves_best_checkpoint(
         torch.set_num_threads(previous_threads)
 
     assert len(history["loss"]) == 1
+    assert len(history["train_eval_loss"]) == 1
     assert len(history["val_loss"]) == 1
     assert np.isfinite(history["loss"][0])
+    assert np.isfinite(history["train_eval_loss"][0])
     checkpoint = torch.load(
         tmp_path / "best_model.pt",
         map_location="cpu",
         weights_only=True,
     )
     assert checkpoint["character_vocabulary"]
+    assert checkpoint["model_parameters"] > 0
