@@ -39,6 +39,10 @@ class PipelineStages:
         return cls(sample_frames, detect_board_region, crop_to_board, extract_keyframes, build_document)
 
 
+def _median_box(boxes: list[Box]) -> Box:
+    x, y, w, h = (int(np.median([box[i] for box in boxes])) for i in range(4))
+    return (x, y, w, h)
+
 class PipelineEngine:
     name = "Pipeline engine"
 
@@ -69,10 +73,22 @@ class PipelineEngine:
         ]
         reporter.report(0.3)
 
-        boards: list[Frame] = []
-        for index, (timestamp, frame) in enumerate(frames, start=1):
-            boards.append((timestamp, stages.crop(frame, stages.detect_board(frame))))
+        boxes: list[Box] = []
+        for index, (_, frame) in enumerate(frames, start=1):
+            try:
+                boxes.append(stages.detect_board(frame))
+            except ValueError:
+                pass  # no board in this frame; the median of the other frames covers it
             reporter.report(0.3 + 0.2 * index / len(frames))
+
+        # With no detections at all, recognize on the whole frame rather than failing the job.
+        if not boxes:
+            raise RuntimeError("No board was detected in any sampled frame.")
+        board_box = _median_box(boxes)
+        boards: list[Frame] = [
+            (timestamp, frame if board_box is None else stages.crop(frame, board_box))
+            for timestamp, frame in frames
+        ]
 
         keyframes = stages.select_keyframes(boards)
         # The shared call site runs the method and checks what it returns; with no keyframes it

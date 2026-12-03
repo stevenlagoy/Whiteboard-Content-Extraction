@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 from web_fakes import InlineExecutor
+from dataclasses import replace
 
 from whiteboard_extraction.recognition import registry as recognition_registry
 from whiteboard_extraction.recognition.base import RecognizedBlock
@@ -194,3 +195,33 @@ def test_config_reads_the_environment(monkeypatch, tmp_path):
     config = AppConfig.from_env()
     assert (config.data_dir, config.engine, config.seed_demo, config.secret_key) == (tmp_path, "pipeline", False, "k")
     assert config.max_upload_bytes == 512 * 1024**2
+
+
+def test_pipeline_survives_frames_with_no_detected_board():
+    fake_stages, _ = stages([0, 10, 20])
+    outcomes = iter([(0, 0, 2, 2), ValueError("Board was not detected."), (0, 0, 2, 2)])
+
+    def detect(frame):
+        outcome = next(outcomes)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    recognizer = FakeRecognizer()
+    PipelineEngine(recognizer, replace(fake_stages, detect_board=detect)).process(request(end=30), Recorder())
+    assert recognizer.calls == [0, 10, 20]
+
+
+def test_pipeline_uses_whole_frames_when_no_board_is_ever_detected():
+    fake_stages, _ = stages([0, 10])
+
+    def never(frame):
+        raise ValueError("Board was not detected.")
+
+    def crop_must_not_run(frame, box):
+        raise AssertionError("crop should be skipped")
+
+    recognizer = FakeRecognizer()
+    patched = replace(fake_stages, detect_board=never, crop=crop_must_not_run)
+    PipelineEngine(recognizer, patched).process(request(end=20), Recorder())
+    assert recognizer.calls == [0, 10]
