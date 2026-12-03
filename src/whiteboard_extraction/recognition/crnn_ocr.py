@@ -5,27 +5,26 @@ so preserving it retains sequence length; a fixed width would force every word i
 number of time steps. Text mirroring is not used because it changes the target transcription.
 """
 
-from albumentations.core.composition import TransformsSeqType
+import argparse
+import csv
+import math
+import os
+import string
 from functools import partial
 from itertools import pairwise
 from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+import torch
 from PIL import Image
-from sklearn.pipeline import Pipeline
 from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, Dataset, random_split
-from torchvision.transforms import RandomAffine, RandomPerspective
-from typing import cast
-import albumentations as A
-import cv2
-import math
-import matplotlib.pyplot as plt
-import numpy as np
-import os
-import string
-import torch
+from torchvision.transforms import RandomAffine
 
-IMAGE_HEIGHT = 48
+IMAGE_HEIGHT = 32
+MAX_IMAGE_WIDTH = 2048
 BATCH_SIZE = 32
 CHARACTER_VOCABULARY = string.ascii_letters + string.digits + string.punctuation + " "
 CTC_BLANK = 0
@@ -64,14 +63,72 @@ class OCRDataset(Dataset):
         background = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
         background.alpha_composite(rgba)
         grayscale = background.convert("L")
-        width = max(1, round(grayscale.width * IMAGE_HEIGHT / grayscale.height))
+
+        width = max(
+            1,
+            round(grayscale.width * IMAGE_HEIGHT / grayscale.height),
+        )
+
+        # Preserve the aspect ratio while limiting extremely wide images.
+        if width > MAX_IMAGE_WIDTH:
+            scale = MAX_IMAGE_WIDTH / width
+            width = MAX_IMAGE_WIDTH
+            height = max(1, round(grayscale.height * scale))
+            grayscale = grayscale.resize(
+                (width, height),
+                Image.Resampling.BILINEAR,
+            )
+
         resized = grayscale.resize(
             (width, IMAGE_HEIGHT),
             Image.Resampling.BILINEAR,
         )
+
         pixels = np.asarray(resized, dtype=np.float32) / 255.0
         return torch.from_numpy(pixels).unsqueeze(0), self.labels[index]
 
+    def filter_ctc_incompatible(self) -> int:
+        """Remove samples whose image widths cannot represent their labels."""
+        kept_images = []
+        kept_labels = []
+        rejected = []
+
+        for image, label in zip(self.images, self.labels):
+            width = max(
+                1,
+                round(image.shape[1] * IMAGE_HEIGHT / image.shape[0]),
+            )
+
+            if width > MAX_IMAGE_WIDTH:
+                width = MAX_IMAGE_WIDTH
+
+            available_steps = math.ceil(width / 4)
+            required_steps = _minimum_ctc_steps(label)
+
+            if available_steps < required_steps:
+                rejected.append((label, available_steps, required_steps))
+            else:
+                kept_images.append(image)
+                kept_labels.append(label)
+
+        self.images = kept_images
+        self.labels = kept_labels
+
+        if rejected:
+            print(
+                f"Warning: removed {len(rejected):,} samples that cannot "
+                f"satisfy the CTC sequence-length requirement."
+            )
+            for label, available, required in rejected[:10]:
+                print(
+                    f"  {label!r}: {available} available steps, "
+                    f"{required} required"
+                )
+
+        if not self.labels:
+            raise ValueError("No CTC-compatible samples remain.")
+
+        return len(rejected)
 
 def load_IDCAR(
     path: Path = DEFAULT_DATA_PATH,
@@ -104,90 +161,96 @@ def load_IDCAR(
     return ordered_images, labels
 
 
-def build_dataset(images: list[np.ndarray], labels: list[str]) -> OCRDataset:
+
+def load_manifest(
+    manifest_path: Path,
+) -> tuple[list[np.ndarray], list[str]]:
+    """Load a tab-separated image_path/transcription manifest.
+
+    Paths may be absolute or relative to the manifest's parent directory.
+    The manifest must have a header containing 'image' and 'text' columns.
+    """
+    images: list[np.ndarray] = []
+    labels: list[str] = []
+    manifest_path = Path(manifest_path)
+
+    with manifest_path.open("r", encoding="utf-8", newline="") as file:
+        reader = csv.DictReader(file, delimiter="\t")
+        if not reader.fieldnames or not {"image", "text"}.issubset(reader.fieldnames):
+            raise ValueError(
+                f"{manifest_path} must have tab-separated 'image' and 'text' columns."
+            )
+
+        for row_number, row in enumerate(reader, start=2):
+            label = row["text"]
+            image_path = Path(row["image"])
+            if not image_path.is_absolute():
+                image_path = manifest_path.parent / image_path
+
+            if not label or any(character not in CHAR_TO_INDEX for character in label):
+                continue
+            if not image_path.is_file():
+                raise FileNotFoundError(
+                    f"Image from {manifest_path}:{row_number} does not exist: {image_path}"
+                )
+
+            with Image.open(image_path) as image:
+                images.append(np.asarray(image.convert("RGB")))
+            labels.append(label)
+
+    if not images:
+        raise ValueError(f"No usable samples found in {manifest_path}.")
+    return images, labels
+
+
+def load_combined_dataset(
+    manifests: list[Path],
+    include_icdar: bool = True,
+) -> OCRDataset:
+    """Combine ICDAR and one or more prepared dataset manifests."""
+    images: list[np.ndarray] = []
+    labels: list[str] = []
+
+    if include_icdar:
+        icdar_images, icdar_labels = load_IDCAR()
+        images.extend(icdar_images)
+        labels.extend(icdar_labels)
+
+    for manifest in manifests:
+        manifest_images, manifest_labels = load_manifest(manifest)
+        images.extend(manifest_images)
+        labels.extend(manifest_labels)
+
+    if not images:
+        raise ValueError(
+            "No training data loaded. Supply at least one --manifest or enable ICDAR."
+        )
+    print(f"Loaded {len(images):,} samples from {len(manifests)} manifest(s)"
+          f"{' plus ICDAR' if include_icdar else ''}.")
     return OCRDataset(images, labels)
 
 
-_OCR_TRANSFORMS = cast(
-    TransformsSeqType,
-    [
-        A.Affine(
-            rotate=(-5, 5),
-            translate_percent=(-0.03, 0.03),
-            scale=(0.90, 1.10),
-            border_mode=cv2.BORDER_CONSTANT,
-            fill=255,
-            p=0.8,
-        ),
-        A.Perspective(
-            scale=(0.05, 0.15),
-            border_mode=cv2.BORDER_CONSTANT,
-            fill=255,
-            p=0.4,
-        ),
-        A.RandomBrightnessContrast(
-            brightness_limit=0.2,
-            contrast_limit=0.2,
-            p=0.5,
-        ),
-        A.GaussianBlur(
-            blur_limit=(3, 5),
-            p=0.5,
-        ),
-        A.ImageCompression(
-            quality_range=(50, 95),
-            p=0.5,
-        ),
-        A.RandomShadow(
-            shadow_roi=(0, 0, 1, 1),
-            num_shadows_limit=(1, 2),
-            shadow_dimension=4,
-            shadow_intensity_range=(0.2, 0.5),
-            p=0.5,
-        ),
-        A.RandomSunFlare(
-            flare_roi=(0.1, 0.1, 0.9, 0.9),
-            src_radius=250,
-            src_color=(255, 255, 255),
-            num_flare_circles_range=(1, 1),
-            method="physics_based",
-            p=0.4,
-        ),
-        # Single-channel normalization matching your (B, 1, H, W) batch
-        A.Normalize(mean=(0.5,), std=(0.5,)),
-        A.ToTensorV2(),
-    ],
-)
-
-OCR_AUGMENTATION = A.Compose(_OCR_TRANSFORMS)
-
-
-def _apply_ocr_augmentation(image: torch.Tensor) -> torch.Tensor:
-    # Convert (1, H, W) tensor -> (H, W, 3) uint8 numpy array for Albumentations
-    is_float = image.is_floating_point()
-    img_np = image.squeeze(0).cpu().numpy()
-    if is_float:
-        img_np = (np.clip(img_np, 0.0, 1.0) * 255).astype(np.uint8)
-    else:
-        img_np = img_np.astype(np.uint8)
-
-    # RandomShadow & RandomSunFlare require 3 channels (H, W, 3)
-    img_rgb = np.repeat(img_np[:, :, None], 3, axis=2)
-
-    augmented: torch.Tensor = OCR_AUGMENTATION(image=img_rgb)["image"]
-
-    # Collapse back to 1 channel (1, H, W) and match original dtype if needed
-    out = augmented[:1, :, :]
-    return out if is_float else out.to(image.dtype)
+def build_dataset(images: list[np.ndarray], labels: list[str]) -> OCRDataset:
+    return OCRDataset(images, labels)
 
 
 def _collate_ocr_batch(
     samples: list[tuple[torch.Tensor, str]],
     augment: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, list[str]]:
+    affine = RandomAffine(
+        degrees=3,
+        translate=(0.02, 0.02),
+        scale=(0.95, 1.05),
+        fill=1,
+    )
     images, labels = zip(*samples)
     if augment:
-        images = tuple(_apply_ocr_augmentation(image) for image in images)
+        # Mirroring changes the recognized text, so only label-preserving transforms are used.
+        images = tuple(
+            (affine(image) + torch.randn_like(image) * 0.02).clamp_(0.0, 1.0)
+            for image in images
+        )
 
     widths = torch.tensor([image.shape[-1] for image in images], dtype=torch.long)
     padded_width = math.ceil(int(widths.max()) / 4) * 4
@@ -355,6 +418,13 @@ def _encode_label(label: str) -> list[int]:
     return [CHAR_TO_INDEX.get(character, UNKNOWN_INDEX) for character in label]
 
 
+def _minimum_ctc_steps(label: str) -> int:
+    encoded = _encode_label(label)
+    return len(encoded) + sum(
+        left == right for left, right in pairwise(encoded)
+    )
+
+
 def _edit_distance(prediction: list[int], reference: list[int]) -> int:
     previous = list(range(len(reference) + 1))
     for row, predicted_character in enumerate(prediction, start=1):
@@ -401,18 +471,25 @@ def _log_add(a: float, b: float) -> float:
 def _beam_search_decode(
     log_probabilities: torch.Tensor,
     input_lengths: torch.Tensor,
-    beam_size: int = 10,
+    beam_size: int = 30,
+    candidate_size: int = 20,
 ) -> list[list[int]]:
-    """Decode CTC output using prefix beam search."""
-    frame_predictions = log_probabilities.detach().cpu()
-    decoded = []
+    """Prefix CTC beam search with per-frame top-k character pruning."""
+    if beam_size < 1 or candidate_size < 1:
+        raise ValueError("beam_size and candidate_size must be positive.")
 
-    for prediction, length in zip(frame_predictions, input_lengths):
-        # Each prefix stores (probability ending in blank, probability
-        # ending in a non-blank character), in log space.
-        beams = {(): (0.0, float("-inf"))}
+    probabilities = log_probabilities.detach().cpu()
+    decoded: list[list[int]] = []
 
-        for frame in prediction[:int(length)].tolist():
+    for prediction, length in zip(probabilities, input_lengths):
+        beams: dict[tuple[int, ...], tuple[float, float]] = {
+            (): (0.0, float("-inf"))
+        }
+        frames = prediction[:int(length)]
+        top_k = min(candidate_size, NUM_CLASSES - 1)
+        candidates_per_frame = torch.topk(frames, k=top_k, dim=-1).indices.tolist()
+
+        for frame, candidates in zip(frames.tolist(), candidates_per_frame):
             next_beams: dict[tuple[int, ...], tuple[float, float]] = {}
 
             def update(
@@ -428,44 +505,28 @@ def _beam_search_decode(
                     _log_add(old_nonblank, nonblank_score),
                 )
 
-            for prefix, (pb, pnb) in beams.items():
-                total = _log_add(pb, pnb)
+            for prefix, (prob_blank, prob_nonblank) in beams.items():
+                total = _log_add(prob_blank, prob_nonblank)
+                update(prefix, blank_score=total + frame[CTC_BLANK])
 
-                # Transition to blank: prefix remains unchanged.
-                update(
-                    prefix,
-                    blank_score=total + frame[CTC_BLANK],
-                )
-
-                for character in range(NUM_CLASSES):
+                for character in candidates:
                     if character == CTC_BLANK:
                         continue
-
-                    character_score = frame[character]
-
+                    char_score = frame[character]
                     if prefix and character == prefix[-1]:
-                        # Repeating a character without an intervening
-                        # blank does not extend the collapsed prefix.
+                        # Same character without blank: stay on this prefix.
+                        update(prefix, nonblank_score=prob_nonblank + char_score)
+                        # Same character after blank: append a second copy.
                         update(
-                            prefix,
-                            nonblank_score=pnb + character_score,
-                        )
-
-                        # A repeated character after a blank does extend it.
-                        extended = prefix + (character,)
-                        update(
-                            extended,
-                            nonblank_score=pb + character_score,
+                            prefix + (character,),
+                            nonblank_score=prob_blank + char_score,
                         )
                     else:
-                        # A different character extends the prefix.
-                        extended = prefix + (character,)
                         update(
-                            extended,
-                            nonblank_score=total + character_score,
+                            prefix + (character,),
+                            nonblank_score=total + char_score,
                         )
 
-            # Retain only the highest-scoring prefixes.
             beams = dict(
                 sorted(
                     next_beams.items(),
@@ -474,12 +535,8 @@ def _beam_search_decode(
                 )[:beam_size]
             )
 
-        # Select the best remaining prefix.
-        best_prefix = max(
-            beams,
-            key=lambda prefix: _log_add(*beams[prefix]), # type: ignore
-        )
-        decoded.append(list(best_prefix))
+        best = max(beams, key=lambda prefix: _log_add(*beams[prefix]))
+        decoded.append(list(best))
 
     return decoded
 
@@ -516,12 +573,15 @@ def _run_epoch(
     loss_function: nn.CTCLoss,
     device: torch.device,
     optimizer: torch.optim.Optimizer | None = None,
+    use_beam_search: bool = False,
+    beam_size: int = 30,
 ) -> dict[str, float]:
     training = optimizer is not None
     model.train(training)
     loss_sum = 0.0
     sample_count = 0
     character_correct = 0
+    character_error = 0
     character_count = 0
     word_correct = 0
     total_words = 0
@@ -531,10 +591,7 @@ def _run_epoch(
         for batch_index, (images, widths, labels) in enumerate(loader, start=1):
             images = images.to(device, non_blocking=True)
             targets, target_lengths, input_lengths, encoded_labels = _prepare_targets(
-                labels,
-                widths,
-                model,
-                device,
+                labels, widths, model, device
             )
             if training:
                 optimizer.zero_grad(set_to_none=True)
@@ -551,19 +608,25 @@ def _run_epoch(
                 nn.utils.clip_grad_norm_(model.parameters(), max_norm=5.0)
                 optimizer.step()
 
-            predictions = _beam_search_decode(
-                log_probabilities,
-                input_lengths,
-                beam_size=10,
-            )
-            for prediction, reference in zip(predictions, encoded_labels):
-                character_correct += max(
-                    len(reference) - _edit_distance(prediction, reference),
-                    0,
+            # Training metrics use greedy decoding for speed; validation/test can
+            # opt into beam search without changing the CTC training objective.
+            if use_beam_search and not training:
+                predictions = _beam_search_decode(
+                    log_probabilities,
+                    input_lengths,
+                    beam_size=beam_size,
                 )
+            else:
+                predictions = _greedy_decode(log_probabilities, input_lengths)
+
+            for prediction, reference in zip(predictions, encoded_labels):
+                distance = _edit_distance(prediction, reference)
+                character_correct += max(len(reference) - distance, 0)
+                character_error += distance
                 character_count += len(reference)
                 word_correct += prediction == reference
                 total_words += 1
+
             batch_size = len(labels)
             loss_sum += loss.detach().item() * batch_size
             sample_count += batch_size
@@ -583,6 +646,7 @@ def _run_epoch(
     return {
         "loss": loss_sum / sample_count,
         "cla": character_correct / character_count if character_count else 0.0,
+        "cer": character_error / character_count if character_count else 0.0,
         "wla": word_correct / total_words if total_words else 0.0,
     }
 
@@ -609,7 +673,6 @@ def apply_model(
     val: DataLoader,
     epochs: int = 100,
     allow_early_stop: bool = True,
-    early_stop_patience: int = 15,
     device: str | torch.device = "cuda",
     checkpoint_path: Path | str = Path("best_model.pt"),
 ) -> dict[str, list[float]]:
@@ -627,8 +690,8 @@ def apply_model(
         optimizer,
         mode="min",
         factor=0.5,
-        patience=4,
-        min_lr=3e-7,
+        patience=2,
+        min_lr=1e-6,
     )
     loss_function = nn.CTCLoss(blank=CTC_BLANK)
     history = {
@@ -637,6 +700,8 @@ def apply_model(
         "val_loss": [],
         "cla": [],
         "val_cla": [],
+        "cer": [],
+        "val_cer": [],
         "wla": [],
         "val_wla": [],
     }
@@ -660,10 +725,14 @@ def apply_model(
             loss_function,
             selected_device,
         )
-        validation_metrics = _run_epoch(model, val, loss_function, selected_device)
+        validation_metrics = _run_epoch(
+            model, val, loss_function, selected_device,
+            use_beam_search=True, beam_size=30,
+        )
         history["loss"].append(training_metrics["loss"])
         history["train_eval_loss"].append(train_evaluation_metrics["loss"])
         history["cla"].append(train_evaluation_metrics["cla"])
+        history["cer"].append(train_evaluation_metrics["cer"])
         history["wla"].append(train_evaluation_metrics["wla"])
         for metric, value in validation_metrics.items():
             history[f"val_{metric}"].append(value)
@@ -676,6 +745,8 @@ def apply_model(
             f"val_loss {validation_loss:.4f} - "
             f"cla {train_evaluation_metrics['cla']:.4f} - "
             f"val_cla {validation_metrics['cla']:.4f} - "
+            f"cer {train_evaluation_metrics['cer']:.4f} - "
+            f"val_cer {validation_metrics['cer']:.4f} - "
             f"wla {train_evaluation_metrics['wla']:.4f} - "
             f"val_wla {validation_metrics['wla']:.4f}"
         )
@@ -703,7 +774,7 @@ def apply_model(
         else:
             epochs_without_improvement += 1
 
-        if allow_early_stop and epochs_without_improvement >= early_stop_patience:
+        if allow_early_stop and epochs_without_improvement >= 5:
             print("Early stopping: validation loss did not improve.")
             break
 
@@ -736,17 +807,55 @@ def apply_model(
 
 
 def main() -> None:
-    device = _resolve_device("cuda")
-    images, labels = load_IDCAR()
-    dataset = build_dataset(images, labels)
+    parser = argparse.ArgumentParser(description="Train the CRNN OCR model.")
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        action="append",
+        default=[],
+        help="TSV manifest produced by a dataset preparation script; may be repeated.",
+    )
+    parser.add_argument(
+        "--no-icdar",
+        action="store_true",
+        help="Do not include the default ICDAR dataset.",
+    )
+    parser.add_argument("--epochs", type=int, default=300)
+    parser.add_argument("--checkpoint", type=Path, default=Path("best_model.pt"))
+    parser.add_argument("--device", default="cuda")
+    args = parser.parse_args()
+
+    device = _resolve_device(args.device)
+    dataset = load_combined_dataset(
+        args.manifest,
+        include_icdar=not args.no_icdar,
+    )
+
+    dataset.filter_ctc_incompatible()
+
     train, val, test = train_val_test_split(dataset)
     model = build_CNN()
-    apply_model(model, train, val, device=device, epochs=300)
-    test_metrics = _run_epoch(model, test, nn.CTCLoss(blank=CTC_BLANK), device)
+    apply_model(
+        model,
+        train,
+        val,
+        device=device,
+        epochs=args.epochs,
+        checkpoint_path=args.checkpoint,
+    )
+    test_metrics = _run_epoch(
+        model,
+        test,
+        nn.CTCLoss(blank=CTC_BLANK),
+        device,
+        use_beam_search=True,
+        beam_size=30,
+    )
     print(
         "Held-out split: "
         f"loss {test_metrics['loss']:.4f} - "
         f"cla {test_metrics['cla']:.4f} - "
+        f"cer {test_metrics['cer']:.4f} - "
         f"wla {test_metrics['wla']:.4f}"
     )
 
