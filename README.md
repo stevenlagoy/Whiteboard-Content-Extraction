@@ -50,7 +50,6 @@ whiteboard-content-extraction/
 │       └── utils/               # Shared helpers
 ├── tests/
 ├── pyproject.toml
-├── requirements.txt
 └── .gitignore
 ```
 
@@ -60,7 +59,6 @@ whiteboard-content-extraction/
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
 pip install -e .
 ```
 
@@ -68,7 +66,6 @@ pip install -e .
 ```cmd
 python -m venv .venv
 .venv\Scripts\activate.bat
-pip install -r requirements.txt
 pip install -e .
 ```
 
@@ -76,9 +73,25 @@ pip install -e .
 ```powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1
-pip install -r requirements.txt
 pip install -e .
 ```
+
+### Train the CRNN with native Windows CUDA
+
+After activating the project virtual environment, install the CUDA-enabled PyTorch wheels and verify that the GPU is visible:
+
+```powershell
+python -m pip install --force-reinstall --index-url https://download.pytorch.org/whl/cu128 torch torchvision
+python -c "import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name(0))"
+```
+
+Then run training from the repository root. The CRNN defaults to CUDA and exits with an installation hint if the active PyTorch build cannot access it:
+
+```powershell
+python -m whiteboard_extraction.recognition.crnn_ocr
+```
+
+The current default corpus is `Challenge2_Test_Task3_Images`, an ICDAR scene-text set (1,095 word crops), not whiteboard handwriting. Its deterministic 70/15/15 split is useful for iteration, but it is not an independent ICDAR benchmark evaluation or a representative measure of whiteboard accuracy. Use source-disjoint, labeled whiteboard examples for model selection and final evaluation. Training CLA/WLA and clean training loss are measured without augmentation so they can be compared with validation metrics; the augmented training loss is also shown separately. Training stops early when validation loss plateaus and reports the held-out split at the end. If you tune based on that score, treat it as validation and reserve a new held-out set.
 
 ## Run the web app
 
@@ -184,7 +197,7 @@ Use WSL2/Linux with a working Caffe Python build:
 ```bash
 git clone https://github.com/bhargavaurala/accessmath-textboxes.git
 bash scripts/textboxes/setup_textboxes.sh
-python -m pip install -r requirements.txt
+python -m pip install -e .
 python -m whiteboard_extraction.video.pipeline data/raw/test_footage/calculus_clip_1.mp4 \
   --detector textboxes
 ```
