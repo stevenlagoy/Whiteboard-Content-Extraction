@@ -2,8 +2,8 @@
 Dataset loading and vocabulary definitions
 
 This module holds paths to labeled test footage and any training-pair datasets needed for the
-custom CNN backend. There is no fixed character vocabulary anymore: OCR and multimodal backends
-recognize open-vocabulary text, and the custom CNN is evaluated against the same labeled test set
+custom CRNN backend. There is no fixed character vocabulary anymore: OCR and multimodal backends
+recognize open-vocabulary text, and the custom CRNN is evaluated against the same labeled test set
 as the other methods.
 """
 
