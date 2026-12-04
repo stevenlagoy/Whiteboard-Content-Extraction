@@ -43,9 +43,8 @@ def main() -> None:
         for line in source:
             if not line.strip() or line.startswith("#"):
                 continue
-            fields = line.rstrip("\n").split(maxsplit=9)
-            # IAM releases appear with either 9 fields (without the component
-            # count) or 10 fields (with it).
+            fields = line.rstrip("\n").split(maxsplit=8)
+            # IAM releases appear with either 9 fields (without the component count) or 10 fields (with it).
             if len(fields) == 10:
                 word_id, status, _gray, _components, _x, _y, _w, _h, _tag, text = fields
             elif len(fields) == 9:
