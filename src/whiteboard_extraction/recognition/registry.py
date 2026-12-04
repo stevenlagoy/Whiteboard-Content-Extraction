@@ -55,7 +55,7 @@ class RecognizerOptions:
 SETTING_NAMES = tuple(field.name for field in fields(RecognizerOptions))
 
 
-# Backends are imported inside their factory so an unused one (and PyTorch for the CNN) is never loaded.
+# Backends are imported inside their factory so an unused one (and PyTorch for the CRNN) is never loaded.
 
 def _ocr(options: RecognizerOptions) -> Recognizer:
     from .ocr_pretrained import PretrainedOCRRecognizer

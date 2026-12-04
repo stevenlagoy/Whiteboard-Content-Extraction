@@ -9,7 +9,7 @@ Make a small synthetic test set and check the pipeline with the built-in baselin
 
 Score the real backends on a labeled test set (see docs/EVALUATION.md for the format)::
 
-    python scripts/evaluate.py --test-set data/raw/eval_boards --method ocr llm cnn --json results/eval.json
+    python scripts/evaluate.py --test-set data/raw/eval_boards --method ocr llm crnn --json results/eval.json
 
 Build the table from runs saved earlier, for example on different machines::
 
@@ -70,7 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     backend = parser.add_argument_group("backend options")
     backend.add_argument("--ocr-engine", default="pix2text", help="engine for the ocr method (default: pix2text)")
     backend.add_argument("--llm-model", default="", help="model name for the llm method")
-    backend.add_argument("--cnn-checkpoint", default="", help="checkpoint path for the cnn method")
+    backend.add_argument("--crnn-checkpoint", default="", help="checkpoint path for the crnn method")
     return parser
 
 
@@ -136,7 +136,7 @@ def _score_methods(test_set: Path, args: argparse.Namespace, parser: argparse.Ar
         results.append(evaluate_named(
             name, samples, casefold=args.casefold, min_similarity=args.min_similarity, test_set=str(test_set),
             warmup=not args.no_warmup,
-            ocr_engine=args.ocr_engine, llm_model=args.llm_model, cnn_checkpoint=args.cnn_checkpoint,
+            ocr_engine=args.ocr_engine, llm_model=args.llm_model, crnn_checkpoint=args.crnn_checkpoint,
         ))
     return results
 

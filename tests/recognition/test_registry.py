@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from whiteboard_extraction.recognition import registry
-from whiteboard_extraction.recognition.crnn_recognizer import CRNNRecognizer
+from whiteboard_extraction.recognition import crnn_recognizer
 
 
 def test_build_crnn_recognizer_receives_region_extractor(
@@ -70,7 +70,7 @@ def test_environment_builds_crnn_with_region_extractor(monkeypatch):
         return FakeCRNNRecognizer()
 
     monkeypatch.setattr(
-        registry,
+        crnn_recognizer,
         "CRNNRecognizer",
         fake_crnn_recognizer,
     )

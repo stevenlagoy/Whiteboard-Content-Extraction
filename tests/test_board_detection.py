@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import pytest
 
-from whiteboard_extraction.recognition.board_detection import (
+from whiteboard_extraction.video.board_detection import (
     crop_to_board,
     detect_board_region,
     detect_textboxes,

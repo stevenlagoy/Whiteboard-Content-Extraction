@@ -11,6 +11,28 @@ from ..config import AppConfig
 from .base import ProcessingEngine
 from .pipeline import PipelineEngine
 from .simulated import SimulatedEngine
+from .pipeline import PipelineEngine, VideoSettings
+
+
+def _video_settings(config: AppConfig) -> VideoSettings:
+    return VideoSettings(
+        interval=config.sample_interval,
+        threshold=config.keyframe_threshold,
+        detector=config.board_detector,
+        skip_occlusion=config.skip_occlusion,
+        skip_inpainting=config.skip_inpainting,
+        skip_enhancement=config.skip_enhancement,
+    )
+
+
+ENGINE_FACTORIES: dict[str, Callable[[AppConfig], ProcessingEngine]] = {
+    "simulated": lambda config: SimulatedEngine(),
+    "pipeline": lambda config: PipelineEngine(
+        _recognizer(config),
+        settings=_video_settings(config),
+        work_dir=config.data_dir / "work",
+    ),
+}
 
 
 def _recognizer(config: AppConfig):
