@@ -11,18 +11,14 @@ from .simulated import SimulatedEngine
 
 
 def _recognizer(config: AppConfig):
-    # Imported on demand: the CNN backend needs PyTorch.
-    if config.recognizer == "ocr":
-        from whiteboard_extraction.recognition.ocr_pretrained import PretrainedOCRRecognizer
-        return PretrainedOCRRecognizer()
-    if config.recognizer == "llm":
-        from whiteboard_extraction.recognition.llm_multimodal import MultimodalLLMRecognizer
-        return MultimodalLLMRecognizer(config.llm_model)
-    if config.recognizer == "cnn":
-        from whiteboard_extraction.recognition.cnn import CustomCNNRecognizer
-        return CustomCNNRecognizer(config.cnn_checkpoint)
-    raise ValueError(f"Unknown recognizer {config.recognizer!r}; use ocr, llm, or cnn.")
+    # build_recognizer imports each backend on demand, so PyTorch loads only for "crnn".
+    from whiteboard_extraction.recognition import build_recognizer
 
+    settings = {"llm_model": config.llm_model, "crnn_checkpoint": config.crnn_checkpoint}
+    if config.recognizer == "crnn":
+        from whiteboard_extraction.recognition.line_extraction import extract_lines
+        return build_recognizer("crnn", region_extractor=extract_lines, **settings)
+    return build_recognizer(config.recognizer, **settings)
 
 ENGINE_FACTORIES: dict[str, Callable[[AppConfig], ProcessingEngine]] = {
     "simulated": lambda config: SimulatedEngine(),

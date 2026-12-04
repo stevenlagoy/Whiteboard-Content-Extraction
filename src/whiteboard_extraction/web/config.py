@@ -22,7 +22,7 @@ class AppConfig:
     engine: str = "simulated"
     recognizer: str = "ocr"
     llm_model: str = ""
-    cnn_checkpoint: str = ""
+    crnn_checkpoint: str = ""
     seed_demo: bool = True
     start_runner: bool = True
     max_upload_bytes: int = 4 * 1024**3
@@ -38,7 +38,7 @@ class AppConfig:
             engine=env.get("WCE_ENGINE", "simulated"),
             recognizer=env.get("WCE_RECOGNIZER", "ocr"),
             llm_model=env.get("WCE_LLM_MODEL", ""),
-            cnn_checkpoint=env.get("WCE_CNN_CHECKPOINT", ""),
+            crnn_checkpoint=env.get("WCE_CRNN_CHECKPOINT", ""),
             seed_demo=_flag("WCE_SEED_DEMO", True),
             max_upload_bytes=int(float(env.get("WCE_MAX_UPLOAD_GB", "4")) * 1024**3),
             max_concurrent_jobs=int(env.get("WCE_MAX_CONCURRENT_JOBS", "1")),

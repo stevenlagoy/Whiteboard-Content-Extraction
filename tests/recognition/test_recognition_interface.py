@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -97,21 +99,43 @@ def test_downstream_code_is_untouched_by_the_choice_of_method(tmp_path):
 # ------------------------------------------------------------------------------- registry
 
 def test_built_in_names():
-    assert RECOGNIZER_NAMES == ("ocr", "llm", "cnn")
+    assert RECOGNIZER_NAMES == ("ocr", "llm", "crnn")
 
 
 def test_build_recognizer_instantiates_backends_with_their_settings():
-    assert build_recognizer("ocr", ocr_engine="easyocr").engine == "easyocr"
+    assert build_recognizer("ocr", ocr_engine="pix2text").engine == "pix2text"
     assert build_recognizer("llm", llm_model="some-model").model == "some-model"
 
 
-@pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="the CNN backend needs PyTorch")
-def test_build_recognizer_cnn():
-    assert isinstance(build_recognizer("cnn", cnn_checkpoint="x.pt"), Recognizer)
+def test_build_recognizer_crnn(monkeypatch):
+    class FakeCRNNRecognizer:
+        def __init__(self, checkpoint_path, region_extractor, **kwargs):
+            self.checkpoint_path = checkpoint_path
+            self.region_extractor = region_extractor
+
+        def recognize(self, timestamp, image):
+            return []
+
+    monkeypatch.setattr(
+        "whiteboard_extraction.recognition.crnn_recognizer.CRNNRecognizer",
+        FakeCRNNRecognizer,
+    )
+
+    extractor = lambda image: []
+
+    recognizer = build_recognizer(
+        "crnn",
+        crnn_checkpoint="x.pt",
+        region_extractor=extractor,
+    )
+
+    assert isinstance(recognizer, Recognizer)
+    assert recognizer.checkpoint_path == Path("x.pt")
+    assert recognizer.region_extractor is extractor
 
 
 def test_build_recognizer_rejects_unknown_names():
-    with pytest.raises(ValueError, match="choose one of ocr, llm, cnn"):
+    with pytest.raises(ValueError, match="choose one of ocr, llm, crnn"):
         build_recognizer("nope")
 
 
@@ -127,14 +151,27 @@ def test_a_new_method_is_one_registry_entry(monkeypatch):
     assert isinstance(recognizer_from_env({"WCE_RECOGNIZER": "counting"}), CountingRecognizer)
 
 
-def test_environment_selects_the_method_and_its_settings():
-    assert recognizer_from_env({"WCE_RECOGNIZER": "llm", "WCE_LLM_MODEL": "m-1"}).model == "m-1"
-    assert recognizer_from_env({}).engine == "tesseract"  # the default method is ocr
+def test_environment_selects_the_method_and_its_settings(monkeypatch):
+    monkeypatch.setitem(
+        registry._FACTORIES,
+        "ocr",
+        lambda options: SimpleNamespace(
+            engine=options.ocr_engine,
+            recognize=lambda timestamp, image: [],
+        )
+    )
+
+    assert recognizer_from_env({
+        "WCE_RECOGNIZER": "llm",
+        "WCE_LLM_MODEL": "m-1",
+    }).model == "m-1"
+
+    assert recognizer_from_env({}).engine == "pix2text"
 
 
 def test_options_from_env_keep_defaults_for_unset_variables():
-    options = RecognizerOptions.from_env({"WCE_OCR_ENGINE": "e", "WCE_CNN_CHECKPOINT": "c.pt"})
-    assert options == RecognizerOptions(ocr_engine="e", llm_model="", cnn_checkpoint="c.pt")
+    options = RecognizerOptions.from_env({"WCE_OCR_ENGINE": "e", "WCE_CRNN_CHECKPOINT": "c.pt"})
+    assert options == RecognizerOptions(ocr_engine="e", llm_model="", crnn_checkpoint="c.pt")
 
 
 def test_recognizer_from_env_defaults_to_the_process_environment(monkeypatch):
@@ -162,3 +199,21 @@ def test_call_site_explains_a_backend_that_returns_the_wrong_type():
 
     with pytest.raises(TypeError, match="returned NoneType"):
         recognize_keyframes(Wrong(), KEYFRAMES[:1])
+
+
+def test_build_recognizer_instantiates_backends_with_their_settings(
+    monkeypatch,
+):
+    monkeypatch.setitem(
+        registry._FACTORIES,
+        "ocr",
+        lambda options: SimpleNamespace(
+            engine=options.ocr_engine,
+            recognize=lambda timestamp, image: [],
+        )
+    )
+
+    assert build_recognizer(
+        "ocr",
+        ocr_engine="pix2text",
+    ).engine == "pix2text"

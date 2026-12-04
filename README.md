@@ -7,6 +7,7 @@ CS 59300: Application of Deep Learning, Fall 2026
 - Steven LaGoy, lagosm01@pfw.edu
 - Dalton Lybarger, lybads01@pfw.edu
 - Pranav Rao, raops01@pfw.edu
+- Om Singhal, singo01@pfw.edu
 
 ## Overview
 
@@ -49,7 +50,6 @@ whiteboard-content-extraction/
 │       └── utils/               # Shared helpers
 ├── tests/
 ├── pyproject.toml
-├── requirements.txt
 └── .gitignore
 ```
 
@@ -59,7 +59,6 @@ whiteboard-content-extraction/
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
 pip install -e .
 ```
 
@@ -67,7 +66,6 @@ pip install -e .
 ```cmd
 python -m venv .venv
 .venv\Scripts\activate.bat
-pip install -r requirements.txt
 pip install -e .
 ```
 
@@ -75,9 +73,25 @@ pip install -e .
 ```powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1
-pip install -r requirements.txt
 pip install -e .
 ```
+
+### Train the CRNN with native Windows CUDA
+
+After activating the project virtual environment, install the CUDA-enabled PyTorch wheels and verify that the GPU is visible:
+
+```powershell
+python -m pip install --force-reinstall --index-url https://download.pytorch.org/whl/cu128 torch torchvision
+python -c "import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name(0))"
+```
+
+Then run training from the repository root. The CRNN defaults to CUDA and exits with an installation hint if the active PyTorch build cannot access it:
+
+```powershell
+python -m whiteboard_extraction.recognition.crnn_ocr
+```
+
+The current default corpus is `Challenge2_Test_Task3_Images`, an ICDAR scene-text set (1,095 word crops), not whiteboard handwriting. Its deterministic 70/15/15 split is useful for iteration, but it is not an independent ICDAR benchmark evaluation or a representative measure of whiteboard accuracy. Use source-disjoint, labeled whiteboard examples for model selection and final evaluation. Training CLA/WLA and clean training loss are measured without augmentation so they can be compared with validation metrics; the augmented training loss is also shown separately. Training stops early when validation loss plateaus and reports the held-out split at the end. If you tune based on that score, treat it as validation and reserve a new held-out set.
 
 ## Run the web app
 
@@ -142,6 +156,58 @@ Also the same across platforms:
 
 ```bash
 python scripts/train.py
-python scripts/evaluate.py
+python scripts/evaluate.py --write-sample data/processed/eval_sample --method oracle blank
 python scripts/benchmark.py
 ```
+
+## TextBoxes Dependencies
+
+Text detection uses the AccessMath TextBoxes implementation:
+https://github.com/bhargavaurala/accessmath-textboxes
+
+Pretrained ICDAR 2013 weights:
+TextBoxes_icdar13.caffemodel
+
+VGGNet initialization weights:
+VGG_ILSVRC_16_layers_fc_reduced.caffemodel
+
+The runtime detector uses OpenCV's Caffe DNN compatibility and does not require a Caffe build or a Linux-specific environment:
+
+```bash
+pip install opencv-contrib-python-headless
+python scripts/download_textboxes_assets.py
+python scripts/detect_textboxes.py --help
+```
+
+Inference assets are stored under `data/models/textboxes/` and are ignored by Git. VGG weights are only needed for retraining; add `--include-vgg` to download them.
+
+Download and verify the pinned ICDAR 2013 mirror with:
+
+```bash
+python scripts/download_icdar2013.py
+```
+
+### Running TextBoxes through the video pipeline
+
+Native Caffe TextBoxes is not available from a normal Windows `pip` environment.
+Use WSL2/Linux with a working Caffe Python build:
+
+```bash
+git clone https://github.com/bhargavaurala/accessmath-textboxes.git
+bash scripts/textboxes/setup_textboxes.sh
+python -m pip install -e .
+python -m whiteboard_extraction.video.pipeline data/raw/test_footage/calculus_clip_1.mp4 \
+  --detector textboxes
+```
+
+The `accessmath-textboxes/` checkout must contain:
+
+```text
+accessmath-textboxes/examples/TextBoxes/deploy.prototxt
+accessmath-textboxes/examples/TextBoxes/TextBoxes_icdar13.caffemodel
+```
+
+OpenCV 5.x cannot load the legacy Caffe model; the project pins OpenCV 4.10-4.11,
+but the native Caffe route is required for a reliable Windows/WSL evaluation.
+
+`scripts/evaluate.py` scores every recognition backend on one labeled test set and prints a comparison table; see [`docs/EVALUATION.md`](docs/EVALUATION.md) for the test-set format and options.

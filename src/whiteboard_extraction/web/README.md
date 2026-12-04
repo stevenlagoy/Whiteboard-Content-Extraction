@@ -69,9 +69,9 @@ Settings are environment variables, read when the app starts.
 | `UPLOAD_ROOT` | `instance` | Folder for uploaded videos (`uploads/`) and thumbnails (`thumbnails/`). |
 | `SECRET_KEY` | random per start | Signs the session cookie that carries confirmation messages. Set a fixed value to keep sessions across restarts. |
 | `WCE_ENGINE` | `simulated` | Processing engine: `simulated` or `pipeline`. |
-| `WCE_RECOGNIZER` | `ocr` | Recognizer used by the `pipeline` engine: `ocr`, `llm`, or `cnn`. |
+| `WCE_RECOGNIZER` | `ocr` | Recognizer used by the `pipeline` engine: `ocr`, `llm`, or `crnn`. |
 | `WCE_LLM_MODEL` | empty | Model name passed to the `llm` recognizer. |
-| `WCE_CNN_CHECKPOINT` | empty | Checkpoint path passed to the `cnn` recognizer. |
+| `WCE_CRNN_CHECKPOINT` | empty | Checkpoint path passed to the `crnn` recognizer. |
 | `WCE_SEED_DEMO` | `1` | `0` starts with an empty library. |
 | `WCE_MAX_UPLOAD_GB` | `4` | Largest accepted upload, in gigabytes. |
 | `WCE_MAX_CONCURRENT_JOBS` | `1` | Videos processed at the same time. |
@@ -246,7 +246,7 @@ app = create_app(
 
 ## Troubleshooting
 
-- **"OpenCV is required to read video files"**: run `pip install opencv-python-headless`.
+- **"OpenCV is required to read video files"**: run `pip install opencv-contrib-python-headless`.
 - **Upload says the file could not be read as a video**: the file is damaged or uses a codec this OpenCV build cannot open; convert it to MP4 (H.264).
 - **Port 5000 is in use**: add `--port 5001` to the `flask` command, or `--listen=127.0.0.1:5001` to `waitress-serve`.
 - **The stylesheet looks stale**: reload the page once; the stylesheet rebuilds when a file in `static/scss/` changes.

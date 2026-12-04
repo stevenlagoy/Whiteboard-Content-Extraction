@@ -3,6 +3,10 @@ __pycache__/
 *.py[codz]
 *$py.class
 
+# Raw datasets
+data/raw/
+/*.sh
+
 # C extensions
 *.so
 
@@ -220,6 +224,10 @@ __marimo__/
 # Flask instance data
 instance/
 
+# Evaluation outputs (scripts/evaluate.py)
+data/processed/eval_sample/
+/results/
+
 # Document outputs
 *.docx
 *.pdf
@@ -229,6 +237,7 @@ instance/
 ## PyTorch
 
 *.pt
+!models/*/*.pt
 
 .dmypy.json
 .gradle
@@ -628,3 +637,6 @@ CLAUDE.local.md
 /debug_*.py
 CLAUDE_CONTEXT/
 /.claude/settings.local.json
+
+
+/data/
