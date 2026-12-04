@@ -209,3 +209,5 @@ accessmath-textboxes/examples/TextBoxes/TextBoxes_icdar13.caffemodel
 
 OpenCV 5.x cannot load the legacy Caffe model; the project pins OpenCV 4.10-4.11,
 but the native Caffe route is required for a reliable Windows/WSL evaluation.
+
+`scripts/evaluate.py` scores every recognition backend on one labeled test set and prints a comparison table; see [`docs/EVALUATION.md`](docs/EVALUATION.md) for the test-set format and options.

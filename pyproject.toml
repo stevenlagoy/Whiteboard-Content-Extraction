@@ -48,6 +48,13 @@ dependencies = [
     "ultralytics",
     "waitress",
     # Note: Use opencv-python-headless instead of opencv-python if deploying on a headless server
+    "opencv-python",
+    "pillow",
+    "scikit-learn",
+    "matplotlib",
+    "pandas",
+    "scikit-image",
+    "anthropic"
 #    "flask",
 ]
 
