@@ -17,7 +17,6 @@ authors = [
 dependencies = [
     "albumentations",
     "anthropic",
-    "anthropic",
     "cnocr==2.3.3",
     "cnstd==1.2.8",
     "datasets>=2.18",
@@ -26,13 +25,9 @@ dependencies = [
     "hf_xet",
     "libsass",
     "matplotlib",
-    "matplotlib",
     "numpy>=1.24",
     "opencv-contrib-python-headless>=4.10,<4.12",
-    "opencv-python",
     "pandas",
-    "pandas",
-    "pillow",
     "pillow>=10.0",
     "pix2text==1.1.7",
     "pytesseract",
@@ -40,22 +35,12 @@ dependencies = [
     "rapidocr==3.9.2",
     "reportlab",
     "scikit-image",
-    "scikit-image",
-    "scikit-learn",
     "scikit-learn",
     "torch",
     "torchvision",
+    "transformers<5",
     "ultralytics",
     "waitress",
-    # Note: Use opencv-python-headless instead of opencv-python if deploying on a headless server
-    "opencv-python",
-    "pillow",
-    "scikit-learn",
-    "matplotlib",
-    "pandas",
-    "scikit-image",
-    "anthropic"
-#    "flask",
 ]
 
 [project.optional-dependencies]
