@@ -89,7 +89,7 @@ site into both exporters; the real backends are still stubs on `main` (see the s
 | Method | Name | Issue | State |
 |---|---|---|---|
 | Pretrained OCR | `ocr` | #12 | stub, raises `NotImplementedError` |
-| Multimodal LLM | `llm` | #13 | implemented on its feature branch |
+| Multimodal LLM | `llm` | #13 | implemented, see `docs/RECOGNITION-LLM.md` |
 | Custom CNN | `cnn` | #40 | stub, needs a trained checkpoint |
 
 The acceptance criterion "two methods plugged in and running" is met by the LLM method plus
