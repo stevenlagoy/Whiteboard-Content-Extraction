@@ -37,8 +37,15 @@ dependencies = [
     "scikit-learn",
     "torch",
     "torchvision",
-    "ultralytics",
-    "waitress",
+    "opencv-python",
+    "pillow",
+    "scikit-learn",
+    "matplotlib",
+    "pandas",
+    "scikit-image",
+    "anthropic"
+#    "flask",
+#    "waitress"
 ]
 
 [project.optional-dependencies]
