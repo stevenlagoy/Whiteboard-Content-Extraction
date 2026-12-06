@@ -18,14 +18,15 @@ dependencies = [
     "anthropic",
     "cnocr==2.3.3",
     "cnstd==1.2.8",
-    "flask",
     "flask-assets",
+    "flask",
     "hf_xet",
     "libsass",
     "matplotlib",
     "numpy",
+    "onnxruntime-gpu",
     "opencv-python",
-    # Note: Use opencv-python-headless instead of opencv-python if deploying on a headless server
+    "pandas",
     "pandas",
     "pillow",
     "pix2text==1.1.7",
@@ -37,15 +38,8 @@ dependencies = [
     "scikit-learn",
     "torch",
     "torchvision",
-    "opencv-python",
-    "pillow",
-    "scikit-learn",
-    "matplotlib",
-    "pandas",
-    "scikit-image",
-    "anthropic"
-#    "flask",
-#    "waitress"
+    "transformers",
+    "ultralytics",
 ]
 
 [project.optional-dependencies]
