@@ -12,22 +12,41 @@ authors = [
     { name = "Steven LaGoy", email = "lagosm01@pfw.edu" },
     { name = "Dalton Lybarger", email = "lybads01@pfw.edu" },
     { name = "Pranav Rao", email = "raops01@pfw.edu" },
+    { name = "Om Singhal", email = "singo01@pfw.edu" },
 ]
 dependencies = [
+    "anthropic",
+    "cnocr==2.3.3",
+    "cnstd==1.2.8",
+    "flask-assets",
+    "flask",
+    "hf_xet",
+    "libsass",
+    "matplotlib",
     "numpy",
+    "onnxruntime-gpu",
+    "opencv-python",
+    "pandas",
+    "pandas",
+    "pillow",
+    "pix2text==1.1.7",
+    "pytesseract",
+    "python-docx",
+    "rapidocr==3.9.2",
+    "reportlab",
+    "scikit-image",
+    "scikit-learn",
     "torch",
     "torchvision",
-    "opencv-python",
-    "pillow",
-    "scikit-learn",
-    "matplotlib",
-    "pandas",
+    "transformers<5.0.0",
+    "ultralytics",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest",
     "ruff",
+    "flake8",
 ]
 
 [tool.setuptools.packages.find]
@@ -38,6 +57,7 @@ pythonpath = ["src"]
 testpaths = ["tests"]
 markers = [
     "real_video: tests that need real lecture footage (skipped in CI)",
+    "real_llm: tests that call the real multimodal LLM API (skipped unless ANTHROPIC_API_KEY is set)",
 ]
 
 [tool.setuptools.package-data]
