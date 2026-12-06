@@ -38,7 +38,7 @@ dependencies = [
     "scikit-learn",
     "torch",
     "torchvision",
-    "transformers",
+    "transformers<5.0.0",
     "ultralytics",
 ]
 
