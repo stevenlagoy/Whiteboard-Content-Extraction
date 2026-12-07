@@ -69,7 +69,7 @@ def _llm(options: RecognizerOptions) -> Recognizer:
     return MultimodalLLMRecognizer(options.llm_model)
 
 
-def _crnn(options: RecognizerOptions, region_extractor: RegionExtractor) -> Recognizer:
+def _crnn(options: RecognizerOptions) -> Recognizer:
     from .crnn_recognizer import CRNNRecognizer
 
     if not options.crnn_checkpoint:
@@ -77,7 +77,7 @@ def _crnn(options: RecognizerOptions, region_extractor: RegionExtractor) -> Reco
     
     return CRNNRecognizer(
         checkpoint_path=Path(options.crnn_checkpoint),
-        region_extractor=region_extractor
+        region_extractor=extract_lines,
     )
 
 
@@ -99,7 +99,7 @@ def build_recognizer(name: str, *, region_extractor: RegionExtractor | None = No
     if name == "crnn":
         if region_extractor is None:
             region_extractor = extract_lines
-        return _crnn(options, region_extractor)
+        return _crnn(options)
     
     return _build(name, RecognizerOptions(**settings))
 
