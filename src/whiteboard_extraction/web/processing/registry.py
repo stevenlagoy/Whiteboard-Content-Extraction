@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from whiteboard_extraction.recognition.base import Recognizer
+from whiteboard_extraction.recognition.registry import build_recognizer
+
 from ..config import AppConfig
 from .base import ProcessingEngine
 from .pipeline import PipelineEngine
