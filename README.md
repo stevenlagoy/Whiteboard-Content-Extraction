@@ -7,6 +7,7 @@ CS 59300: Application of Deep Learning, Fall 2026
 - Steven LaGoy, lagosm01@pfw.edu
 - Dalton Lybarger, lybads01@pfw.edu
 - Pranav Rao, raops01@pfw.edu
+- Om Singhal, singo01@pfw.edu
 
 ## Overview
 
@@ -142,7 +143,7 @@ Also the same across platforms:
 
 ```bash
 python scripts/train.py
-python scripts/evaluate.py
+python scripts/evaluate.py --write-sample data/processed/eval_sample --method oracle blank
 python scripts/benchmark.py
 ```
 
@@ -195,3 +196,5 @@ accessmath-textboxes/examples/TextBoxes/TextBoxes_icdar13.caffemodel
 
 OpenCV 5.x cannot load the legacy Caffe model; the project pins OpenCV 4.10-4.11,
 but the native Caffe route is required for a reliable Windows/WSL evaluation.
+
+`scripts/evaluate.py` scores every recognition backend on one labeled test set and prints a comparison table; see [`docs/EVALUATION.md`](docs/EVALUATION.md) for the test-set format and options.
