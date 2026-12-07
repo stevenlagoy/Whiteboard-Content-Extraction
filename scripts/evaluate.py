@@ -24,11 +24,12 @@ import argparse
 import sys
 from pathlib import Path
 
-try:
-    import whiteboard_extraction  # noqa: F401
-except ImportError:  # running from a checkout without `pip install -e .`
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = PROJECT_ROOT / "src"
 
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+    
 from whiteboard_extraction.evaluation.metrics import MIN_SIMILARITY  # noqa: E402
 from whiteboard_extraction.evaluation.report import load_results, render_report, save_results  # noqa: E402
 from whiteboard_extraction.evaluation.runner import BASELINES, MethodResult, evaluate_named  # noqa: E402
