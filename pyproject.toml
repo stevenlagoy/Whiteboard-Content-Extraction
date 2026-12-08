@@ -41,6 +41,7 @@ dependencies = [
     "torchvision",
     "transformers<5.0.0",
     "ultralytics",
+    "waitress",
 ]
 
 [project.optional-dependencies]
