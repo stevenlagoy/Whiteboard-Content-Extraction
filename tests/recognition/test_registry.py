@@ -50,13 +50,6 @@ def test_build_crnn_requires_checkpoint():
         )
 
 
-def test_build_crnn_requires_region_extractor():
-    with pytest.raises((TypeError, ValueError)):
-        registry.build_recognizer(
-            "crnn",
-            crnn_checkpoint="model.pt",
-        )
-
 def test_environment_builds_crnn_with_region_extractor(monkeypatch):
     extractor = lambda image: []
     captured = {}

@@ -9,6 +9,15 @@ from whiteboard_extraction.recognition.base import RecognizedBlock
 _EQUATION_TYPES = {"isolated"}
 
 
+def _onnx_device() -> str:
+    """Pix2Text runs its formula model through ONNX Runtime, so match that provider list."""
+    try:
+        import onnxruntime as ort
+    except ImportError:
+        return "cpu"
+    return "cuda" if "CUDAExecutionProvider" in ort.get_available_providers() else "cpu"
+
+
 def _reading_key(region: dict) -> tuple[float, float]:
     """(top, left) of a region's box, so output runs top to bottom, then left to right.
 
