@@ -13,11 +13,15 @@ from .pipeline import PipelineEngine
 from .simulated import SimulatedEngine
 
 
-def _recognizer(config: AppConfig) -> Recognizer:
-    # The recognition registry is the only list of methods. It imports a backend when that
-    # backend is asked for, so the app still starts without PyTorch unless the CNN is selected.
-    return build_recognizer(config.recognizer, llm_model=config.llm_model, cnn_checkpoint=config.cnn_checkpoint)
+def _recognizer(config: AppConfig):
+    # build_recognizer imports each backend on demand, so PyTorch loads only for "crnn".
+    from whiteboard_extraction.recognition import build_recognizer
 
+    settings = {"llm_model": config.llm_model, "crnn_checkpoint": config.crnn_checkpoint}
+    if config.recognizer == "crnn":
+        from whiteboard_extraction.recognition.line_extraction import extract_lines
+        return build_recognizer("crnn", region_extractor=extract_lines, **settings)
+    return build_recognizer(config.recognizer, **settings)
 
 ENGINE_FACTORIES: dict[str, Callable[[AppConfig], ProcessingEngine]] = {
     "simulated": lambda config: SimulatedEngine(),

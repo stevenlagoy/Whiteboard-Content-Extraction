@@ -2,8 +2,9 @@
 __pycache__/
 *.py[codz]
 *$py.class
+
 # Raw datasets
-.gitignore
+data/raw/
 /*.sh
 
 # C extensions
@@ -236,6 +237,7 @@ data/processed/eval_sample/
 ## PyTorch
 
 *.pt
+!models/*/*.pt
 
 .dmypy.json
 .gradle
@@ -635,3 +637,6 @@ CLAUDE.local.md
 /debug_*.py
 CLAUDE_CONTEXT/
 /.claude/settings.local.json
+
+
+/data/

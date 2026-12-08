@@ -19,6 +19,7 @@ import pytest
 from whiteboard_extraction.evaluation import block_problems, load_test_set
 from whiteboard_extraction.evaluation.synthetic import write_synthetic_test_set
 from whiteboard_extraction.recognition.base import RecognizedBlock
+import whiteboard_extraction.recognition.registry as registry
 from whiteboard_extraction.recognition.registry import RECOGNIZER_NAMES, build_recognizer
 
 TIMESTAMP = 12.5
@@ -32,6 +33,34 @@ CANNED_LLM_REPLY = json.dumps([
     {"text": "Base case", "kind": "prose", "confidence": 95},  # a 0-100 score
     {"text": "   ", "kind": "prose"},  # blank
 ])
+
+
+class FakeRecognizer:
+    def recognize(self, timestamp, image):
+        return [
+            RecognizedBlock(
+                text="test",
+                kind="equation",
+                timestamp=timestamp,
+                confidence=1.0,
+            )
+        ]
+
+
+def setup_ocr(monkeypatch):
+    monkeypatch.setitem(
+        registry._FACTORIES,
+        "ocr",
+        lambda options: FakeRecognizer(),
+    )
+
+
+def setup_crnn(monkeypatch):
+    monkeypatch.setattr(
+        registry,
+        "_crnn",
+        lambda options, region_extractor: FakeRecognizer(),
+    )
 
 
 @pytest.fixture
@@ -57,7 +86,11 @@ def _llm_offline(monkeypatch) -> None:
     monkeypatch.setattr(llm_multimodal.UrllibHTTPClient, "post", post)
 
 
-OFFLINE_SETUP = {"llm": _llm_offline}  # method name -> function(monkeypatch) that lets it run without a service
+OFFLINE_SETUP = {
+    "ocr": setup_ocr,
+    "crnn": setup_crnn,
+    "llm": _llm_offline,
+}  # method name -> function(monkeypatch) that lets it run without a service
 
 
 @pytest.mark.parametrize("name", RECOGNIZER_NAMES)
@@ -66,7 +99,10 @@ def test_method_output_conforms(name, board, monkeypatch):
     if setup is not None:
         setup(monkeypatch)
     try:
-        blocks = build_recognizer(name).recognize(TIMESTAMP, board)
+        blocks = build_recognizer(
+            name,
+            **({"region_extractor": lambda image: []} if name == "crnn" else {})
+        ).recognize(TIMESTAMP, board)
     except NotImplementedError as error:
         pytest.skip(f"{name} is not implemented yet ({error})")
     except ModuleNotFoundError as error:  # a missing package; a wrong import from an installed one still fails

@@ -14,7 +14,13 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, asdict
+from pathlib import Path
+from collections.abc import Callable
+
+import numpy as np
+
+from whiteboard_extraction.recognition.line_extraction import extract_lines
 
 from .base import Recognizer
 
@@ -25,9 +31,14 @@ ENV_RECOGNIZER = "WCE_RECOGNIZER"
 ENV_SETTINGS: dict[str, str] = {
     "ocr_engine": "WCE_OCR_ENGINE",
     "llm_model": "WCE_LLM_MODEL",
-    "cnn_checkpoint": "WCE_CNN_CHECKPOINT",
+    "crnn_checkpoint": "WCE_CRNN_CHECKPOINT",
 }
 
+
+RegionExtractor = Callable[
+    [np.ndarray],
+    list[tuple[np.ndarray, str]],
+]
 
 @dataclass(frozen=True)
 class RecognizerOptions:
@@ -35,7 +46,7 @@ class RecognizerOptions:
 
     ocr_engine: str = "pix2text"
     llm_model: str = ""
-    cnn_checkpoint: str = ""
+    crnn_checkpoint: str = ""
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> RecognizerOptions:
@@ -46,7 +57,7 @@ class RecognizerOptions:
 SETTING_NAMES = tuple(field.name for field in fields(RecognizerOptions))
 
 
-# Backends are imported inside their factory so an unused one (and PyTorch for the CNN) is never loaded.
+# Backends are imported inside their factory so an unused one (and PyTorch for the CRNN) is never loaded.
 
 def _ocr(options: RecognizerOptions) -> Recognizer:
     from .ocr_pretrained import PretrainedOCRRecognizer
@@ -58,16 +69,23 @@ def _llm(options: RecognizerOptions) -> Recognizer:
     return MultimodalLLMRecognizer(options.llm_model)
 
 
-def _cnn(options: RecognizerOptions) -> Recognizer:
-    from .cnn import CustomCNNRecognizer
-    return CustomCNNRecognizer(options.cnn_checkpoint)
+def _crnn(options: RecognizerOptions, region_extractor) -> Recognizer:
+    from .crnn_recognizer import CRNNRecognizer
+
+    if not options.crnn_checkpoint:
+        raise ValueError("CRNN recognition requires a checkpoint path WCE_CRNN_CHECKPOINT.")
+    
+    return CRNNRecognizer(
+        checkpoint_path=Path(options.crnn_checkpoint),
+        region_extractor=region_extractor,
+    )
 
 
-_FACTORIES: dict[str, Callable[[RecognizerOptions], Recognizer]] = {"ocr": _ocr, "llm": _llm, "cnn": _cnn}
+_FACTORIES: dict[str, Callable[[RecognizerOptions], Recognizer]] = {"ocr": _ocr, "llm": _llm, "crnn": _crnn}
 RECOGNIZER_NAMES = tuple(_FACTORIES)
 
 
-def build_recognizer(name: str, **settings: str) -> Recognizer:
+def build_recognizer(name: str, *, region_extractor: RegionExtractor | None = None, **settings: str) -> Recognizer:
     """Instantiate a method by name, e.g. ``build_recognizer("llm", llm_model="...")``.
 
     Settings are the fields of RecognizerOptions; unset ones keep their defaults.
@@ -75,13 +93,30 @@ def build_recognizer(name: str, **settings: str) -> Recognizer:
     unknown = sorted(set(settings) - set(SETTING_NAMES))
     if unknown:
         raise ValueError(f"Unknown recognizer setting(s) {', '.join(unknown)}; choose from {', '.join(SETTING_NAMES)}.")
+    
+    options = RecognizerOptions(**settings)
+
+    if name == "crnn":
+        if region_extractor is None:
+            region_extractor = extract_lines
+        return _crnn(options, region_extractor)
+    
     return _build(name, RecognizerOptions(**settings))
 
 
-def recognizer_from_env(env: Mapping[str, str] | None = None) -> Recognizer:
-    """Build the method the environment selects: WCE_RECOGNIZER names it, the other WCE_* variables configure it."""
+def recognizer_from_env(
+    env: Mapping[str, str] | None = None,
+    *,
+    region_extractor: RegionExtractor | None = None,
+) -> Recognizer:
+    """Build the method selected by the environment."""
     env = os.environ if env is None else env
-    return _build(env.get(ENV_RECOGNIZER, DEFAULT_RECOGNIZER), RecognizerOptions.from_env(env))
+
+    return build_recognizer(
+        env.get(ENV_RECOGNIZER, DEFAULT_RECOGNIZER),
+        region_extractor=region_extractor,
+        **asdict(RecognizerOptions.from_env(env)),
+    )
 
 
 def _build(name: str, options: RecognizerOptions) -> Recognizer:

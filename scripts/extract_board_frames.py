@@ -7,7 +7,7 @@ otherwise the full frame is kept. Frames are downscaled so no side exceeds ``--m
 written as PNG next to a ``frames.csv`` manifest.
 
 With ``--recognize`` every frame is also passed to a recognition backend (``--method ocr``, ``llm`` or
-``cnn``; default from WCE_RECOGNIZER) and the blocks are written to ``blocks.json``. ``--provider``,
+``crnn``; default from WCE_RECOGNIZER) and the blocks are written to ``blocks.json``. ``--provider``,
 ``--model`` and ``--timeout`` apply to the llm method only. With ``--images DIR`` existing board images
 (for example the video pipeline's cleaned crops) are recognized instead of extracting frames.
 A frame that fails is recorded with its error and the run continues.
@@ -170,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, default=None, help="use only the first N timestamps, after --stride")
     parser.add_argument("--max-side", type=int, default=640, help="downscale so no side exceeds this (default 640)")
     parser.add_argument("--recognize", action="store_true", help="run a recognition backend on each frame")
-    parser.add_argument("--method", default=None, help="ocr, llm or cnn (default: WCE_RECOGNIZER, else ocr)")
+    parser.add_argument("--method", default=None, help="ocr, llm or crnn (default: WCE_RECOGNIZER, else ocr)")
     parser.add_argument("--provider", default=None, help="llm only: anthropic or openai (default: WCE_LLM_PROVIDER)")
     parser.add_argument("--model", default="", help="llm only: model id (default: WCE_LLM_MODEL)")
     parser.add_argument("--timeout", type=float, default=None, help="llm only: seconds per request")

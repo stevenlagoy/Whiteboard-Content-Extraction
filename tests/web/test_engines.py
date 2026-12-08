@@ -175,10 +175,10 @@ def test_registry_selects_the_recognizer_through_the_recognition_registry(monkey
 
     monkeypatch.setitem(recognition_registry._FACTORIES, "fake", factory)
     monkeypatch.setattr(PipelineStages, "default", classmethod(lambda cls: stages([0, 10])[0]))
-    engine = build_engine(AppConfig(engine="pipeline", recognizer="fake", llm_model="m", cnn_checkpoint="c.pt"))
+    engine = build_engine(AppConfig(engine="pipeline", recognizer="fake", llm_model="m", crnn_checkpoint="c.pt"))
     engine.process(request(), Recorder())
     assert recognizer.calls == [0, 10]
-    assert (options_seen[0].llm_model, options_seen[0].cnn_checkpoint) == ("m", "c.pt")
+    assert (options_seen[0].llm_model, options_seen[0].crnn_checkpoint) == ("m", "c.pt")
 
 
 def test_registry_rejects_unknown_names():
