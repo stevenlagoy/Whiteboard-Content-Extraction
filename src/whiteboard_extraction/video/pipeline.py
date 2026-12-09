@@ -4,6 +4,8 @@ import argparse
 import csv
 from pathlib import Path
 import sys
+from collections.abc import Callable
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
@@ -28,6 +30,13 @@ STAGES = (
     "enhanced",
     "output",
 )
+
+
+@dataclass(frozen=True)
+class BoardKeyframe:
+    timestamp: float
+    image_path: Path
+    box: tuple[int, int, int, int]
 
 
 def timestamp_name(timestamp: float) -> str:
@@ -67,12 +76,6 @@ def make_stage_dirs(output_root: Path, video_name: str) -> dict[str, Path]:
         directory.mkdir(parents=True, exist_ok=True)
     return directories
 
-def cv2_detection():
-    pass
-
-def text_boxes_detection():
-    textboxes_net = load_textboxes()
-
 def run_pipeline(
     video_path: Path,
     output_root: Path = PROCESSED_DIR,
@@ -82,9 +85,17 @@ def run_pipeline(
     skip_occlusion: bool = False,
     skip_inpainting: bool = False,
     skip_enhancement: bool = False,
-    detector: str = "cv2"
-) -> None:
-    """Run the complete pipeline while keeping only small board thumbnails in RAM."""
+    detector: str = "cv2",
+    start_seconds: float = 0.0,
+    end_seconds: float | None = None,
+    on_progress: Callable[[float], None] | None = None,
+    contact_sheets: bool = True,
+) -> list[BoardKeyframe]:
+    """Run the complete pipeline while keeping only small board thumbnails in RAM.
+
+    Returns the finished board images in time order. ``on_progress`` receives 0.0 to 1.0
+    (sampling is the first half, keyframe processing the second) and may raise to cancel.
+    """
     video_path = video_path.expanduser().resolve()
 
     if not video_path.is_file():
@@ -97,7 +108,13 @@ def run_pipeline(
         raise ValueError("Threshold and quota must be nonnegative.")
     if detector not in {"cv2", "textboxes"}:
         raise ValueError("Detector must be either 'cv2' or 'textboxes'.")
+    if start_seconds < 0 or (end_seconds is not None and end_seconds <= start_seconds):
+        raise ValueError("The trim range must start at zero or later and end after it starts.")
 
+    def report(fraction: float) -> None:
+        if on_progress is not None:
+            on_progress(min(max(fraction, 0.0), 1.0))
+            
     video_name = video_path.stem
     directories = make_stage_dirs(output_root, video_name)
     print(f"Video: {video_path}")
@@ -120,6 +137,12 @@ def run_pipeline(
         textboxes_net = load_textboxes()
 
     for sample_index, (timestamp, frame) in enumerate(sample_frames(video_path, interval)):
+        if timestamp < start_seconds:
+            continue
+        if end_seconds is not None and timestamp > end_seconds:
+            break
+        if end_seconds is not None:
+            report(0.5 * (timestamp - start_seconds) / (end_seconds - start_seconds))
         sample_name = f"sample_{sample_index:05}_{timestamp_name(timestamp)}.jpg"
         sample_path = directories["sampled_frames"] / sample_name
         save_image(sample_path, frame)
@@ -214,6 +237,7 @@ def run_pipeline(
         ["index", "timestamp_seconds", "filename"],
     )
     print(f"Selected {len(frames_to_process)} board keyframes using pixel change + SSIM.")
+    report(0.5)
 
     # Load YOLO lazily only when occlusion detection is enabled.
     occlusion_detector = None
@@ -232,6 +256,7 @@ def run_pipeline(
 
     for index, (name, timestamp, sample_path) in enumerate(frames_to_process):
         print(f"[{index + 1}/{len(frames_to_process)}] Processing {name}...")
+        report(0.5 + 0.5 * index / len(frames_to_process))
         frame = cv2.imread(str(sample_path))
         if frame is None:
             print(f"\tCould not reload sampled frame: {sample_path}", file=sys.stderr)
@@ -379,17 +404,26 @@ def run_pipeline(
         ],
     )
 
-    print("Creating contact sheets...")
-    for directory in directories.values():
-        if directory.is_dir():
-            create_directory_contact_sheet(directory)        
+    if contact_sheets:
+        print("Creating contact sheets...")
+        for directory in directories.values():
+            if directory.is_dir():
+                create_directory_contact_sheet(directory)
 
     print(
         f"Finished: {len(processed_boards)}/{len(keyframe_rows)} "
         f"keyframes successfully processed."
     )
     print(f"Final images: {directories['output']}")
-
+    report(1.0)
+    return [
+        BoardKeyframe(
+            timestamp=board["timestamp_seconds"],
+            image_path=directories["output"] / f"{board['filename']}.jpg",
+            box=board["board_box"],
+        )
+        for board in processed_boards
+    ]
 
 def main() -> None:
     parser = argparse.ArgumentParser(

@@ -30,16 +30,28 @@ def _reading_key(region: dict) -> tuple[float, float]:
     return (float(points[:, 1].min()), float(points[:, 0].min()))
 
 
+def _default_device() -> str:
+    """Use CUDA only when both PyTorch and ONNX Runtime can see it; Pix2Text breaks otherwise."""
+    try:
+        import onnxruntime
+        import torch
+    except ImportError:
+        return "cpu"
+    has_ort_cuda = "CUDAExecutionProvider" in onnxruntime.get_available_providers()
+    return "cuda" if torch.cuda.is_available() and has_ort_cuda else "cpu"
+
+
 class PretrainedOCRRecognizer:
     """Wraps a pretrained OCR engine (Pix2Text by default)."""
 
-    def __init__(self, engine: str = "pix2text"):
+    def __init__(self, engine: str = "pix2text", device: str | None = None):
         self.engine = engine
         if engine == "pix2text":
             from pix2text import Pix2Text
+            # Was hallucinating Chinese characters, restrict to English only
             self._p2t = Pix2Text.from_config(
-                total_configs={"text_formula": {"languages": ("en",)}},  # restrict to English
-                device=_onnx_device(),
+                total_configs={"text_formula": {"languages": ("en",)}},
+                device=device or _default_device(),
             )
         else:
             raise ValueError(f"Unsupported OCR engine {engine!r}.")

@@ -160,6 +160,8 @@ python scripts/evaluate.py --write-sample data/processed/eval_sample --method or
 python scripts/benchmark.py
 ```
 
+`scripts/evaluate.py` scores every recognition backend on one labeled test set and prints a comparison table; see [`docs/EVALUATION.md`](docs/EVALUATION.md) for the test-set format and options.
+
 ## TextBoxes Dependencies
 
 Text detection uses the AccessMath TextBoxes implementation:

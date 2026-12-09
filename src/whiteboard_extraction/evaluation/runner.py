@@ -201,7 +201,11 @@ def evaluate_named(
         return evaluate_predictor(name, BASELINES[name], samples, casefold=casefold, min_similarity=min_similarity,
                                   test_set=test_set)
     try:
-        recognizer = build_recognizer(name, **recognizer_options)
+        if name == "crnn":
+            from whiteboard_extraction.recognition.line_extraction import extract_lines
+            recognizer_options = {**recognizer_options, "region_extractor": extract_lines}
+        else:
+            recognizer = build_recognizer(name, **recognizer_options)
     except Exception as error:  # noqa: BLE001 - a backend that cannot even be built is reported, not raised
         traceback.print_exc(file=sys.stderr)
         return MethodResult(name, None, error=_describe(error), test_set=test_set, casefold=casefold,

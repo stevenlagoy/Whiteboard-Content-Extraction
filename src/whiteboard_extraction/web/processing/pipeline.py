@@ -1,7 +1,8 @@
-"""Engine that runs the repository's real stages: sample, segment, keyframe, recognize."""
+"""Engine that sends the video through video/pipeline.py, then recognizes its board images."""
 
 from __future__ import annotations
 
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,34 +10,44 @@ from pathlib import Path
 import numpy as np
 
 from whiteboard_extraction.recognition.base import RecognizedBlock, Recognizer
-from whiteboard_extraction.recognition.pipeline import recognize_keyframes
 from whiteboard_extraction.reconstruction.document import BoardDocument
+from whiteboard_extraction.recognition.pipeline import recognize_keyframes
 
 from .base import ProcessingRequest, ProgressReporter
 
-Frame = tuple[float, np.ndarray]
-Box = tuple[int, int, int, int]
+VIDEO_SHARE = 0.6  # fraction of the progress bar given to the video stages; recognition gets the rest
+
+
+@dataclass(frozen=True)
+class VideoSettings:
+    """Options forwarded to video.pipeline.run_pipeline."""
+
+    interval: float = 2.0
+    threshold: float = 0.02
+    quota: int = 0
+    detector: str = "cv2"
+    skip_occlusion: bool = True
+    skip_inpainting: bool = True
+    skip_enhancement: bool = False
 
 
 @dataclass(frozen=True)
 class PipelineStages:
     """The swappable stages. Replace any field to change one step."""
 
-    sample: Callable[[Path, float], list[Frame]]
-    detect_board: Callable[[np.ndarray], Box]
-    crop: Callable[[np.ndarray, Box], np.ndarray]
-    select_keyframes: Callable[[list[Frame]], list[Frame]]
+    extract_boards: Callable[..., list]  # video.pipeline.run_pipeline: video -> BoardKeyframe list
+    read_image: Callable[[Path], np.ndarray | None]
     build: Callable[[list[list[RecognizedBlock]]], BoardDocument]
 
     @classmethod
     def default(cls) -> PipelineStages:
         # Imported here so the web app starts without OpenCV unless this engine is used.
-        from whiteboard_extraction.reconstruction.document import build_document
-        from whiteboard_extraction.video.keyframes import extract_keyframes
-        from whiteboard_extraction.video.sampling import sample_frames
-        from whiteboard_extraction.video.board_detection import crop_to_board, detect_board_region
+        import cv2
 
-        return cls(sample_frames, detect_board_region, crop_to_board, extract_keyframes, build_document)
+        from whiteboard_extraction.reconstruction.document import build_document
+        from whiteboard_extraction.video.pipeline import run_pipeline
+
+        return cls(run_pipeline, cv2.imread, build_document)
 
 
 class PipelineEngine:
@@ -46,13 +57,15 @@ class PipelineEngine:
         self,
         recognizer: Recognizer,
         stages: PipelineStages | None = None,
-        sample_interval_seconds: float = 2.0,
+        settings: VideoSettings | None = None,
         seconds_per_media_second: float = 0.5,
+        work_dir: Path | None = None,
     ) -> None:
         self._recognizer = recognizer
         self._stages = stages or PipelineStages.default()
-        self._interval = sample_interval_seconds
+        self._settings = settings or VideoSettings()
         self._rate = seconds_per_media_second
+        self._work_dir = work_dir
 
     def estimate_seconds(self, clip_seconds: float) -> float:
         return clip_seconds * self._rate
@@ -60,28 +73,38 @@ class PipelineEngine:
     def process(self, request: ProcessingRequest, reporter: ProgressReporter) -> BoardDocument:
         if request.media_path is None:
             raise RuntimeError("The original video file is not available for processing.")
-        stages = self._stages
+        stages, settings = self._stages, self._settings
+        if self._work_dir is not None:
+            self._work_dir.mkdir(parents=True, exist_ok=True)
 
-        frames = [
-            (timestamp, frame)
-            for timestamp, frame in stages.sample(request.media_path, self._interval)
-            if request.start_seconds <= timestamp <= request.end_seconds
-        ]
-        reporter.report(0.3)
+        # The video pipeline writes every stage to disk, so each job gets a scratch folder
+        # that is removed when the job ends, whether it finishes, fails, or is cancelled.
+        with tempfile.TemporaryDirectory(prefix="wce-", dir=self._work_dir) as scratch:
+            keyframes = stages.extract_boards(
+                request.media_path,
+                output_root=Path(scratch),
+                interval=settings.interval,
+                threshold=settings.threshold,
+                quota=settings.quota,
+                detector=settings.detector,
+                skip_occlusion=settings.skip_occlusion,
+                skip_inpainting=settings.skip_inpainting,
+                skip_enhancement=settings.skip_enhancement,
+                start_seconds=request.start_seconds,
+                end_seconds=request.end_seconds,
+                on_progress=lambda fraction: reporter.report(VIDEO_SHARE * fraction),
+                contact_sheets=False,
+            )
+            reporter.report(VIDEO_SHARE)
 
-        boards: list[Frame] = []
-        for index, (timestamp, frame) in enumerate(frames, start=1):
-            boards.append((timestamp, stages.crop(frame, stages.detect_board(frame))))
-            reporter.report(0.3 + 0.2 * index / len(frames))
-
-        keyframes = stages.select_keyframes(boards)
-        # The shared call site runs the method and checks what it returns; with no keyframes it
-        # reports nothing, so the final report below still closes the job.
-        recognized = recognize_keyframes(
-            self._recognizer,
-            keyframes,
-            on_progress=lambda done, total: reporter.report(0.5 + 0.5 * done / total),
-        )
-
+            recognized: list[list[RecognizedBlock]] = []
+            for index, keyframe in enumerate(keyframes, start=1):
+                image = stages.read_image(keyframe.image_path)
+                if image is None:
+                    raise RuntimeError(f"Could not read the board image {keyframe.image_path.name}.")
+                # One frame per call keeps memory flat; recognize_keyframes checks every block's kind.
+                recognized.extend(recognize_keyframes(self._recognizer, [(keyframe.timestamp, image)]))
+                reporter.report(VIDEO_SHARE + (1 - VIDEO_SHARE) * index / len(keyframes))
+                
         reporter.report(1.0)
         return stages.build(recognized)

@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 from web_fakes import InlineExecutor
+from pathlib import Path
 
 from whiteboard_extraction.recognition import registry as recognition_registry
 from whiteboard_extraction.recognition.base import RecognizedBlock
@@ -9,12 +10,12 @@ from whiteboard_extraction.web.config import AppConfig
 from whiteboard_extraction.web.domain.errors import JobCancelled
 from whiteboard_extraction.web.domain.models import JobState
 from whiteboard_extraction.web.processing.base import ProcessingRequest
-from whiteboard_extraction.web.processing.pipeline import PipelineEngine, PipelineStages
+from whiteboard_extraction.web.processing.pipeline import PipelineEngine, PipelineStages, VideoSettings
 from whiteboard_extraction.web.processing.registry import build_engine
 from whiteboard_extraction.web.processing.runner import JobRunner
 from whiteboard_extraction.web.processing.simulated import SAMPLE_BLOCKS, SimulatedEngine
 from whiteboard_extraction.web.storage import MediaStorage
-
+from whiteboard_extraction.video.pipeline import BoardKeyframe
 
 class Recorder:
     def __init__(self, stop_after=None):
@@ -98,36 +99,18 @@ def stages(frames, keep_every=1):
     ), seen
 
 
-def test_pipeline_runs_every_stage_on_the_trimmed_range():
-    fake_stages, seen = stages([0, 10, 20, 30, 40])
-    recognizer = FakeRecognizer()
-    reporter = Recorder()
-    document = PipelineEngine(recognizer, fake_stages, sample_interval_seconds=7).process(request(start=10, end=30), reporter)
-    assert recognizer.calls == [10, 20, 30]
-    assert [b.text for b in document.blocks] == ["t10", "t20", "t30"]
-    assert seen["interval"] == 7 and str(seen["path"]) == "video.mp4"
-    assert reporter.values == sorted(reporter.values) and reporter.values[-1] == 1.0
-
-
-def test_pipeline_recognizes_only_the_selected_keyframes():
-    fake_stages, _ = stages([0, 1, 2, 3], keep_every=2)
-    recognizer = FakeRecognizer()
-    PipelineEngine(recognizer, fake_stages).process(request(end=10), Recorder())
-    assert recognizer.calls == [0, 2]
-
-
 def test_pipeline_reports_the_same_fractions_at_each_stage():
     fake_stages, _ = stages([0, 10])
     reporter = Recorder()
     PipelineEngine(FakeRecognizer(), fake_stages).process(request(), reporter)
-    assert reporter.values == pytest.approx([0.3, 0.4, 0.5, 0.75, 1.0, 1.0])
+    assert reporter.values == pytest.approx([0.3, 0.6, 0.6, 0.8, 1.0, 1.0])
 
 
 def test_pipeline_with_no_frames_returns_an_empty_document():
     fake_stages, _ = stages([])
     reporter = Recorder()
     document = PipelineEngine(FakeRecognizer(), fake_stages).process(request(), reporter)
-    assert document.blocks == [] and reporter.values == [0.3, 1.0]
+    assert document.blocks == [] and reporter.values == pytest.approx([0.3, 0.6, 0.6, 1.0])
 
 
 def test_an_unknown_block_kind_fails_the_job_instead_of_passing_through(jobs, library, make_video, tmp_path):
@@ -160,11 +143,12 @@ def test_pipeline_estimate_stays_under_real_time():
 
 # --------------------------------------------------------------- registry
 
-def test_registry_builds_each_engine():
+def test_registry_builds_each_engine(monkeypatch):
+    monkeypatch.setitem(recognition_registry._FACTORIES, "ocr", lambda options: FakeRecognizer())
     assert isinstance(build_engine(AppConfig(engine="simulated")), SimulatedEngine)
     assert isinstance(build_engine(AppConfig(engine="pipeline", recognizer="ocr")), PipelineEngine)
     assert isinstance(build_engine(AppConfig(engine="pipeline", recognizer="llm", llm_model="m")), PipelineEngine)
-
+    
 
 def test_registry_selects_the_recognizer_through_the_recognition_registry(monkeypatch):
     recognizer, options_seen = FakeRecognizer(), []
@@ -194,3 +178,56 @@ def test_config_reads_the_environment(monkeypatch, tmp_path):
     config = AppConfig.from_env()
     assert (config.data_dir, config.engine, config.seed_demo, config.secret_key) == (tmp_path, "pipeline", False, "k")
     assert config.max_upload_bytes == 512 * 1024**2
+
+
+def stages(timestamps, image=lambda path: np.zeros((2, 2), dtype="uint8")):
+    seen = {}
+
+    def extract(path, **kwargs):
+        seen["path"], seen["kwargs"] = path, kwargs
+        kwargs["on_progress"](0.5)
+        kwargs["on_progress"](1.0)
+        return [BoardKeyframe(t, Path(f"{t:g}.jpg"), (0, 0, 2, 2)) for t in timestamps]
+
+    return PipelineStages(extract_boards=extract, read_image=image, build=build_document), seen
+
+
+def test_pipeline_sends_the_video_to_the_video_pipeline_and_recognizes_its_output():
+    fake_stages, seen = stages([10, 20, 30])
+    recognizer = FakeRecognizer()
+    reporter = Recorder()
+    engine = PipelineEngine(recognizer, fake_stages, VideoSettings(interval=7))
+    document = engine.process(request(start=10, end=30), reporter)
+    assert recognizer.calls == [10, 20, 30]
+    assert [b.text for b in document.blocks] == ["t10", "t20", "t30"]
+    kwargs = seen["kwargs"]
+    assert str(seen["path"]) == "video.mp4" and kwargs["interval"] == 7
+    assert (kwargs["start_seconds"], kwargs["end_seconds"], kwargs["contact_sheets"]) == (10, 30, False)
+    assert reporter.values == sorted(reporter.values) and reporter.values[-1] == 1.0
+
+
+def test_pipeline_with_no_board_images_returns_an_empty_document():
+    fake_stages, _ = stages([])
+    assert PipelineEngine(FakeRecognizer(), fake_stages).process(request(), Recorder()).blocks == []
+
+
+def test_pipeline_needs_the_original_file():
+    fake_stages, _ = stages([0])
+    with pytest.raises(RuntimeError, match="not available"):
+        PipelineEngine(FakeRecognizer(), fake_stages).process(request(path=None), Recorder())
+
+
+def test_pipeline_reports_an_unreadable_board_image():
+    fake_stages, _ = stages([0], image=lambda path: None)
+    with pytest.raises(RuntimeError, match="Could not read the board image"):
+        PipelineEngine(FakeRecognizer(), fake_stages).process(request(), Recorder())
+
+
+def test_pipeline_cancellation_propagates_from_the_video_stage():
+    fake_stages, _ = stages([0, 1, 2])
+    with pytest.raises(JobCancelled):
+        PipelineEngine(FakeRecognizer(), fake_stages).process(request(end=10), Recorder(stop_after=1))
+
+
+def test_pipeline_estimate_stays_under_real_time():
+    assert PipelineEngine(FakeRecognizer(), stages([])[0]).estimate_seconds(100) < 100

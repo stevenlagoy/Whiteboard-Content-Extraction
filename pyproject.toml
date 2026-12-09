@@ -28,7 +28,6 @@ dependencies = [
     "numpy>=1.24",
     "onnxruntime-gpu",
     "opencv-contrib-python-headless>=4.10,<4.12",
-    "opencv-python",
     "pandas",
     "pillow>=10.0",
     "pix2text==1.1.7",
@@ -42,6 +41,7 @@ dependencies = [
     "torchvision",
     "transformers<5.0.0",
     "ultralytics",
+    "waitress",
 ]
 
 [project.optional-dependencies]
